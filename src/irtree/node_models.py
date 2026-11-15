@@ -12,11 +12,13 @@ Available node models (and the easiest way to build them)
 Dichotomous: ``ProbitRaschNode`` / ``LogitRaschNode`` (no discrimination);
 ``ProbitTwoPLNode`` / ``LogitTwoPLNode`` (discrimination a); ``ProbitThreePLNode``
 / ``LogitThreePLNode`` (a and guessing c).  Polytomous / mixed-format:
-``GRMNode`` (probit, cumulative), ``GPCMNode`` (logit, adjacent-category,
-item discriminations) and ``PCMNode`` (GPCM with a_i = 1).  ``CustomNode``
-is the base for a user-defined likelihood.  Probit nodes are augmentable
-(Gibbs updates given the latent Z); logit, GPCM/PCM and custom nodes are
-updated by Metropolis-Hastings against ``log_prob``.
+``GRMNode`` (cumulative; probit by default, ``link='logit'`` for the
+logistic GRM), ``GPCMNode`` (logit, adjacent-category, item discriminations)
+and ``PCMNode`` (GPCM with a_i = 1).  ``CustomNode`` is the base for a
+user-defined likelihood.  Probit cumulative/binary nodes are augmentable
+(Gibbs updates given the latent Z); logit nodes (including the logit GRM),
+GPCM/PCM and custom nodes are updated by Metropolis-Hastings against
+``log_prob``.
 
 Any node can be built directly (``LogitTwoPLNode(person_covariates=["female"])``)
 or via the one-line factory ``make_node``::
@@ -28,8 +30,8 @@ or via the one-line factory ``make_node``::
     ]
 
 ``make_node`` keys are case-insensitive; the link-ambiguous ones ("rasch",
-"2pl", "3pl") default to probit, with explicit "logit-2pl" etc. for logit.
-See ``NODE_TYPES`` for the full list.
+"2pl", "3pl", "grm") default to probit, with explicit "logit-2pl",
+"logit-grm" etc. for logit.  See ``NODE_TYPES`` for the full list.
 
 Mixed-format nodes
 ------------------
@@ -116,6 +118,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Sequence
 from dataclasses import dataclass
+from functools import partial
 
 import numpy as np
 from scipy.special import log_ndtr as _log_ndtr
@@ -601,7 +604,15 @@ def _validate_pseudo_item_outcomes(pio: np.ndarray, caller: str) -> None:
 
 
 class GRMNode(NodeModel):
-    """Probit Graded Response Model node (cumulative, Samejima 1969).
+    """Graded Response Model node (cumulative, Samejima 1969).
+
+    The link is selectable.  ``link='probit'`` (default) is Samejima's
+    normal-ogive form, Ψ_k(θ) = Φ(a_i(θ + offset − τ_k)); ``link='logit'``
+    is the logistic form (Samejima's eq. 5-36, D folded into a_i), the
+    common default in other IRT software.  Both are cumulative "difference"
+    models: category probabilities are differences of adjacent Ψ_k and the
+    thresholds must be ordered under either link.  The two fits coincide up
+    to the usual ≈1.702 slope rescaling.
 
     Supports three usage modes:
 
@@ -642,21 +653,23 @@ class GRMNode(NodeModel):
     The ``offset`` argument
     -----------------------
     For homogeneous M=2 and mixed binary items, ``offset`` is added to
-    the scalar linear predictor ``θ_p − τ_i`` before Φ is evaluated.
-    For polytomous items (M ≥ 3), ``offset`` is broadcast across all
-    M-1 threshold comparisons: the full linear predictor becomes
+    the scalar linear predictor ``θ_p − τ_i`` before the link CDF is
+    evaluated.  For polytomous items (M ≥ 3), ``offset`` is broadcast across
+    all M-1 threshold comparisons: the full linear predictor becomes
     ``θ_p − τ_{i,k} + offset[p, i]`` for each threshold k.
 
     Augmentation
     ------------
-    Always augmentable (probit link).  For binary items, the Albert-Chib
-    Normal full conditional (``gibbs_b``) is used.  For polytomous items,
-    each iteration runs a Cowles (1996) step on the thresholds with Z
-    integrated out, redraws Z, then draws the thresholds exactly given Z
-    (``gibbs_thresholds_grm``: the prior truncated to the interval the
-    category indicators allow).  Shared thresholds are pooled over every
-    member node.  The sampler dispatches to the appropriate update for each
-    group; ``GRMNode`` itself does not need to know which.
+    Augmentable only under the probit link.  With ``link='probit'``, binary
+    items use the Albert-Chib Normal full conditional (``gibbs_b``) and
+    polytomous items run, each iteration, a Cowles (1996) step on the
+    thresholds with Z integrated out, redraw Z, then draw the thresholds
+    exactly given Z (``gibbs_thresholds_grm``).  With ``link='logit'`` the
+    node is *not* augmentable (no Normal latent exists for a logistic CDF):
+    θ, b and the thresholds are updated by Metropolis-Hastings against
+    ``log_prob``, exactly like a logit/GPCM node, with threshold ordering
+    enforced by ``log_prob``.  The sampler dispatches on ``augmentable``, so
+    ``GRMNode`` itself does not need to know which path is taken.
 
     Parameters
     ----------
@@ -667,6 +680,10 @@ class GRMNode(NodeModel):
         Per-item outcome counts, shape [I].  Values must all be >= 2 and
         all values > 2 must be equal (uniform M in the polytomous group).
         Required when ``n_outcomes`` is not given.
+    link : {'probit', 'logit'}, default 'probit'
+        Cumulative link.  'probit' is Samejima's normal-ogive base case
+        (augmentable, exact Gibbs); 'logit' is the logistic GRM (updated by
+        MH).  The structure (ordered cumulative thresholds) is identical.
     """
 
     link = "probit"
@@ -678,6 +695,7 @@ class GRMNode(NodeModel):
         n_outcomes: int | None = None,
         pseudo_item_outcomes: np.ndarray | None = None,
         *,
+        link: str = "probit",
         person_covariates=_UNSET,
         item_covariates=_UNSET,
         pi_covariates=_UNSET,
@@ -689,6 +707,13 @@ class GRMNode(NodeModel):
             pi_covariates=pi_covariates,
             common_discrimination=common_discrimination,
         )
+        if link not in ("probit", "logit"):
+            raise ValueError(
+                f"GRMNode link must be 'probit' or 'logit'; got {link!r}."
+            )
+        #: Instance-level link (overrides the class default); drives
+        #: ``augmentable`` and the CDF used in ``log_prob``.
+        self.link = link
         if n_outcomes is None and pseudo_item_outcomes is None:
             raise ValueError(
                 "GRMNode requires either n_outcomes (homogeneous) or "
@@ -816,7 +841,9 @@ class GRMNode(NodeModel):
             if a_r is not None:
                 eta = a_r[None, :] * eta
             y_bin = np.asarray(np.nan_to_num(y_star, nan=0.0), dtype=int)
-            return _log_ndtr((2 * y_bin - 1) * eta)
+            # M=2 GRM reduces to a binary Rasch/2PL kernel under the chosen link.
+            log_cdf = _log_sigmoid if self.link == "logit" else _log_ndtr
+            return log_cdf((2 * y_bin - 1) * eta)
 
         # M >= 3 path
         b_2d = np.asarray(b_r)
@@ -836,7 +863,14 @@ class GRMNode(NodeModel):
         if a_r is not None:
             eta = a_r[None, :, None] * eta
 
-        cum_prob = _norm.cdf(eta)   # [P, I, M-1]
+        # Cumulative link CDF of the boundaries: normal ogive (probit) or
+        # logistic (logit).  np.exp(log_sigmoid) is the numerically stable
+        # logistic CDF.  Category probabilities are differences of adjacent
+        # cumulative boundaries either way (the GRM "difference model").
+        if self.link == "logit":
+            cum_prob = np.exp(_log_sigmoid(eta))   # [P, I, M-1]
+        else:
+            cum_prob = _norm.cdf(eta)              # [P, I, M-1]
 
         cat_prob = np.empty((P, I, M))
         cat_prob[:, :, 0] = 1.0 - cum_prob[:, :, 0]
@@ -869,14 +903,16 @@ class GRMNode(NodeModel):
         result = np.empty((P, I))
 
         if b_r.has_binary:
-            # M=2: Φ(a_i(θ - τ)) — one scalar threshold per binary item
+            # M=2: F(a_i(θ - τ)) — one scalar threshold per binary item, where
+            # F is the node's link CDF (normal ogive for probit, logistic for logit).
             eta = theta_r[:, None] - b_r.b_binary[None, :]   # [P, I_bin]
             if offset is not None:
                 eta = eta + offset[:, b_r.bin_idx]
             if a_r is not None:
                 eta = a_r[b_r.bin_idx][None, :] * eta
             y_bin = np.asarray(np.nan_to_num(y_star[:, b_r.bin_idx], nan=0.0), dtype=int)
-            result[:, b_r.bin_idx] = _log_ndtr((2 * y_bin - 1) * eta)
+            log_cdf = _log_sigmoid if self.link == "logit" else _log_ndtr
+            result[:, b_r.bin_idx] = log_cdf((2 * y_bin - 1) * eta)
 
         if b_r.has_poly:
             # Temporarily override n_outcomes for the polytomous subgroup
@@ -1209,7 +1245,7 @@ class CustomNode(NodeModel):
 
 #: Short, case-insensitive names → node classes.  "-" and "_" are
 #: interchangeable in a key.  Link-ambiguous shorthands ("rasch", "2pl",
-#: "3pl") default to PROBIT, the package default; the logit variants are
+#: "3pl", "grm") default to PROBIT, the package default; the logit variants are
 #: explicit ("logit-2pl", ...).
 NODE_TYPES = {
     "rasch":         ProbitRaschNode,
@@ -1224,7 +1260,9 @@ NODE_TYPES = {
     "3pl":           ProbitThreePLNode,
     "probit-3pl":    ProbitThreePLNode,
     "logit-3pl":     LogitThreePLNode,
-    "grm":           GRMNode,
+    "grm":           GRMNode,                      # cumulative, probit (default)
+    "probit-grm":    GRMNode,
+    "logit-grm":     partial(GRMNode, link="logit"),  # cumulative, logistic (Samejima eq. 5-36)
     "gpcm":          GPCMNode,
     "pcm":           PCMNode,
     "custom":        CustomNode,
@@ -1239,7 +1277,8 @@ def make_node(kind: str, **kwargs) -> NodeModel:
     kind : str
         A key from ``NODE_TYPES`` (case-insensitive; "-" and "_"
         interchangeable).  Link-ambiguous names default to probit:
-        "rasch"/"1pl", "2pl", "3pl" → probit; use "logit-2pl" etc. for logit.
+        "rasch"/"1pl", "2pl", "3pl", "grm" → probit; use "logit-2pl",
+        "logit-grm" etc. for logit.
     **kwargs
         Passed straight to the chosen class — e.g. ``n_outcomes`` /
         ``pseudo_item_outcomes`` for "grm"/"gpcm", and any of
