@@ -660,18 +660,21 @@ class GRMNode(NodeModel):
 
     Augmentation
     ------------
-    Augmentable only as a probit node *without* discrimination.  In that
-    case binary items use the Albert-Chib Normal full conditional
-    (``gibbs_b``) and polytomous items run, each iteration, a Cowles (1996)
-    step on the thresholds with Z integrated out, redraw Z, then draw the
-    thresholds exactly given Z (``gibbs_thresholds_grm``).  With
-    ``link='logit'`` **or** ``discrimination=True`` the node is *not*
-    augmentable (no Normal latent exists for a logistic CDF, and the probit
-    augmentation above is derived for a_i = 1): θ, b, the thresholds and the
-    discriminations are updated by Metropolis-Hastings against ``log_prob``,
-    exactly like a logit/GPCM node, with threshold ordering enforced by
-    ``log_prob``.  The sampler dispatches on ``augmentable``, so ``GRMNode``
-    itself does not need to know which path is taken.
+    Augmentable as a probit node when it has no discrimination, or when it is
+    binary with discrimination (the binary GRM is the 2PNO).  In the
+    discrimination-free case binary items use the Albert-Chib Normal full
+    conditional (``gibbs_b``) and polytomous items run, each iteration, a
+    Cowles (1996) step on the thresholds with Z integrated out, redraw Z, then
+    draw the thresholds exactly given Z (``gibbs_thresholds_grm``); a binary
+    discriminating node additionally draws a_i by the standard 2PL a-Gibbs.
+    With ``link='logit'``, or a *polytomous* ``discrimination=True``, the node
+    is *not* augmentable (no Normal latent exists for a logistic CDF, and for
+    M ≥ 3 the a_i-scaled cutpoints couple a_i to the thresholds): θ, b, the
+    thresholds and the discriminations are then updated by Metropolis-Hastings
+    against ``log_prob``, exactly like a logit/GPCM node, with threshold
+    ordering enforced by ``log_prob``.  The sampler dispatches on
+    ``augmentable``, so ``GRMNode`` itself does not need to know which path is
+    taken.
 
     Parameters
     ----------
@@ -689,9 +692,10 @@ class GRMNode(NodeModel):
     discrimination : bool, default False
         If True, estimate one slope a_i per item (Samejima's 2-parameter
         GRM; ``common_discrimination=True`` shares one a across items).  Off
-        by default (a_i = 1).  Turning it on makes the node non-augmentable
-        under either link (updated by MH), since the probit augmentation is
-        derived for a_i = 1.  Identify the latent scale (e.g. fix the θ
+        by default (a_i = 1).  Under probit, a *polytomous* discriminating GRM
+        is updated by MH (the a_i-scaled cutpoints couple a_i to the
+        thresholds); a *binary* one stays on the exact 2PNO Gibbs path.  Under
+        logit it is always MH.  Identify the latent scale (e.g. fix the θ
         variance) when slopes are free.
     """
 
@@ -701,14 +705,28 @@ class GRMNode(NodeModel):
 
     @property
     def augmentable(self) -> bool:
-        """GRM is augmentable only as a probit node *without* discrimination.
+        """Whether this GRM node uses Albert-Chib/Cowles Gibbs (vs MH).
 
-        The Albert-Chib / Cowles augmentation (``sample_Z_grm`` /
-        ``gibbs_thresholds_grm``) is derived for a_i = 1, so a discriminating
-        GRM (``has_discrimination=True``) cannot use it and is sampled by MH
-        under either link, exactly like a logit/GPCM node.
+        Augmentable as a probit node when either:
+
+        * it has no discrimination (a_i = 1), the plain cumulative-probit
+          Gibbs/Cowles path; or
+        * it is **binary** with discrimination -- the binary GRM is
+          algebraically the 2PNO (its single cutpoint absorbs into a
+          slope-intercept, a_i(θ − τ) = a_iθ + d), so the standard 2PL
+          Albert-Chib a-Gibbs applies.
+
+        A *polytomous* (M ≥ 3) discriminating GRM is **not** augmentable: the
+        M-1 cutpoints are a_i·τ_k, so a_i scales them and its conditional
+        given Z is entangled with the thresholds (the Cowles Z-cutpoint
+        coupling), with no clean augmented-Gibbs draw -- it is sampled by MH.
+        A logit GRM is never augmentable.
         """
-        return self.link == "probit" and not self.has_discrimination
+        if self.link != "probit":
+            return False
+        if not self.has_discrimination:
+            return True
+        return self.n_outcomes == 2          # binary discriminating GRM == 2PNO
 
     def __init__(
         self,
@@ -736,9 +754,8 @@ class GRMNode(NodeModel):
         #: ``augmentable`` and the CDF used in ``log_prob``.
         self.link = link
         #: Free per-item discrimination a_i (Samejima 2-parameter GRM).  Off
-        #: by default (a_i = 1).  When on, the node is sampled by MH under
-        #: either link (see ``augmentable``), because the probit Albert-Chib /
-        #: Cowles augmentation is derived for a_i = 1.
+        #: by default (a_i = 1).  When on, a polytomous node is sampled by MH
+        #: (see ``augmentable``); a binary one stays on the 2PNO Gibbs path.
         self.has_discrimination = bool(discrimination)
         if n_outcomes is None and pseudo_item_outcomes is None:
             raise ValueError(
