@@ -660,16 +660,18 @@ class GRMNode(NodeModel):
 
     Augmentation
     ------------
-    Augmentable only under the probit link.  With ``link='probit'``, binary
-    items use the Albert-Chib Normal full conditional (``gibbs_b``) and
-    polytomous items run, each iteration, a Cowles (1996) step on the
-    thresholds with Z integrated out, redraw Z, then draw the thresholds
-    exactly given Z (``gibbs_thresholds_grm``).  With ``link='logit'`` the
-    node is *not* augmentable (no Normal latent exists for a logistic CDF):
-    θ, b and the thresholds are updated by Metropolis-Hastings against
-    ``log_prob``, exactly like a logit/GPCM node, with threshold ordering
-    enforced by ``log_prob``.  The sampler dispatches on ``augmentable``, so
-    ``GRMNode`` itself does not need to know which path is taken.
+    Augmentable only as a probit node *without* discrimination.  In that
+    case binary items use the Albert-Chib Normal full conditional
+    (``gibbs_b``) and polytomous items run, each iteration, a Cowles (1996)
+    step on the thresholds with Z integrated out, redraw Z, then draw the
+    thresholds exactly given Z (``gibbs_thresholds_grm``).  With
+    ``link='logit'`` **or** ``discrimination=True`` the node is *not*
+    augmentable (no Normal latent exists for a logistic CDF, and the probit
+    augmentation above is derived for a_i = 1): θ, b, the thresholds and the
+    discriminations are updated by Metropolis-Hastings against ``log_prob``,
+    exactly like a logit/GPCM node, with threshold ordering enforced by
+    ``log_prob``.  The sampler dispatches on ``augmentable``, so ``GRMNode``
+    itself does not need to know which path is taken.
 
     Parameters
     ----------
@@ -684,11 +686,29 @@ class GRMNode(NodeModel):
         Cumulative link.  'probit' is Samejima's normal-ogive base case
         (augmentable, exact Gibbs); 'logit' is the logistic GRM (updated by
         MH).  The structure (ordered cumulative thresholds) is identical.
+    discrimination : bool, default False
+        If True, estimate one slope a_i per item (Samejima's 2-parameter
+        GRM; ``common_discrimination=True`` shares one a across items).  Off
+        by default (a_i = 1).  Turning it on makes the node non-augmentable
+        under either link (updated by MH), since the probit augmentation is
+        derived for a_i = 1.  Identify the latent scale (e.g. fix the θ
+        variance) when slopes are free.
     """
 
     link = "probit"
     has_discrimination = False
     has_guessing = False
+
+    @property
+    def augmentable(self) -> bool:
+        """GRM is augmentable only as a probit node *without* discrimination.
+
+        The Albert-Chib / Cowles augmentation (``sample_Z_grm`` /
+        ``gibbs_thresholds_grm``) is derived for a_i = 1, so a discriminating
+        GRM (``has_discrimination=True``) cannot use it and is sampled by MH
+        under either link, exactly like a logit/GPCM node.
+        """
+        return self.link == "probit" and not self.has_discrimination
 
     def __init__(
         self,
@@ -696,6 +716,7 @@ class GRMNode(NodeModel):
         pseudo_item_outcomes: np.ndarray | None = None,
         *,
         link: str = "probit",
+        discrimination: bool = False,
         person_covariates=_UNSET,
         item_covariates=_UNSET,
         pi_covariates=_UNSET,
@@ -714,6 +735,11 @@ class GRMNode(NodeModel):
         #: Instance-level link (overrides the class default); drives
         #: ``augmentable`` and the CDF used in ``log_prob``.
         self.link = link
+        #: Free per-item discrimination a_i (Samejima 2-parameter GRM).  Off
+        #: by default (a_i = 1).  When on, the node is sampled by MH under
+        #: either link (see ``augmentable``), because the probit Albert-Chib /
+        #: Cowles augmentation is derived for a_i = 1.
+        self.has_discrimination = bool(discrimination)
         if n_outcomes is None and pseudo_item_outcomes is None:
             raise ValueError(
                 "GRMNode requires either n_outcomes (homogeneous) or "
