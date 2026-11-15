@@ -21,7 +21,7 @@ Derivations of the full conditional distributions used by the Gibbs and MH updat
 > - **Correlated item parameters** (§2.12–2.13): pooled over every node of each group;
 >   a-correlation groups use componentwise exact Gibbs (no rejection step).
 > - **θ correlation blocks** (§2.6, §3.3), Inverse-Wishart per block (§2.9, §2.14).
-> - **New:** non-augmented nodes (logit 2PL/3PL, GPCM/PCM, custom) and groups that mix
+> - **New:** non-augmented nodes (logit 2PL/3PL, the logit GRM, the polytomous discriminating GRM, GPCM/PCM, custom) and groups that mix
 >   probit and logit members (§3.4–3.5); moves that improve mixing (§5: Cowles step,
 >   location move, interweaving); the logistic-equivalent rescaling (§1.1).
 
@@ -32,7 +32,7 @@ Derivations of the full conditional distributions used by the Gibbs and MH updat
 - $T_{r}[p, i] = 1$ if node $r$ is on the path to $Y_{pi}$, else $0$.
 - $\theta_{pr}$ is the trait of person $p$ at node $r$ (the trait of node $r$'s dimension).
 - $b_{ir}$ is the difficulty of item $i$ at node $r$; $\tau_{i,k}$ are GRM thresholds.
-- $a_{ir}$, $c_{ir}$ are discrimination and guessing parameters where present ($a_{ir}=1$ at Rasch and GRM nodes).
+- $a_{ir}$, $c_{ir}$ are discrimination and guessing parameters where present ($a_{ir}=1$ at Rasch nodes and at a GRM node left discrimination-free, its default).
 - $\text{offset}_{pir} = X_p^\top\beta + Q_i^\top\kappa + W_{pi}^\top\gamma$ is the covariate part of the linear predictor (zero without covariates).
 - $\sigma^{2}_{r}$ is the variance of the person-trait prior at node $r$.
 - $\mu_b$, $\tau^{2}$ are the mean and variance of the item-difficulty prior ($\mu_b = 0$ by default).
@@ -139,11 +139,11 @@ $$\boxed{\sigma^{2} \mid \theta \sim \mathrm{InvGamma}\!\left(\alpha_{0} + \frac
 Two constraints fix the latent scale, and every derivation below assumes them.
 
 - **Location.** Every trait has prior mean 0. Shifting all $\theta_{pr}$ and all $b_{ir}$ of a dimension by the same constant leaves every likelihood term unchanged, so the zero mean of $\theta$ is what pins the location. (The θ prior mean is therefore not a free setting.)
-- **Scale.** On a dimension whose nodes all have free discriminations, the likelihood depends on $a_{ir}\theta_{pr}$ only through the product, so $a \to c\,a$, $\theta \to \theta/c$ leaves it unchanged. `Priors.from_spec` fixes $\sigma^2_d = 1$ on those dimensions (the usual 2PL convention). On a dimension with at least one node with $a = 1$ (Rasch, GRM, PCM), the scale is fixed by that node and $\sigma^2_d$ is estimated (§2.7); fixing it as well would be a second, substantive restriction. The transformation rescales each dimension separately, and correlations are scale-free, so the correlations of $\theta$ are identified under either convention. A user `priors.set("theta", ...)` replaces the default.
+- **Scale.** On a dimension whose nodes all have free discriminations, the likelihood depends on $a_{ir}\theta_{pr}$ only through the product, so $a \to c\,a$, $\theta \to \theta/c$ leaves it unchanged. `Priors.from_spec` fixes $\sigma^2_d = 1$ on those dimensions (the usual 2PL convention). On a dimension with at least one node with $a = 1$ (Rasch, a discrimination-free GRM, PCM), the scale is fixed by that node and $\sigma^2_d$ is estimated (§2.7); fixing it as well would be a second, substantive restriction. The transformation rescales each dimension separately, and correlations are scale-free, so the correlations of $\theta$ are identified under either convention. A user `priors.set("theta", ...)` replaces the default.
 
 ### 1.5 One latent view for every augmented node
 
-Every probit node (Rasch, 2PL, 3PL, GRM, mixed-format GRM) is augmented. On the cells where $Z$ is drawn (the node's *latent mask*: every relevant cell, or the $U_{pir}=0$ ability cells at a 3PL node),
+Every augmented node is a probit node: Rasch, 2PL, 3PL, and the GRM / mixed-format GRM without free slopes (or binary with slopes, which is the 2PNO). A logit GRM and a polytomous discriminating GRM are *not* augmented (§3.4). On the cells where $Z$ is drawn (the node's *latent mask*: every relevant cell, or the $U_{pir}=0$ ability cells at a 3PL node),
 
 $$Z_{pir} = a_{ir}\bigl(\text{core}_{pir} + \text{offset}_{pir}\bigr) + \epsilon_{pir}, \qquad \epsilon_{pir} \sim \mathcal{N}(0,1),$$
 

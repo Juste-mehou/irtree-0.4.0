@@ -277,7 +277,8 @@ def sample_Z_grm(
     rng:        np.random.Generator,
     offset:     np.ndarray | None = None,
 ) -> np.ndarray:
-    """Draw latent augmentation variables Z for polytomous probit GRM nodes.
+    """Draw latent augmentation variables Z for augmentable (probit, a = 1)
+    polytomous GRM nodes.
 
     For M ordered categories with item-specific thresholds
     τ_{i,1} < τ_{i,2} < ... < τ_{i,M-1}, the latent variable model is:

@@ -13,9 +13,11 @@ have no use outside of it.
 
 ONE ITERATION
 =============
-Every node is either augmented (probit: Rasch/1PL, 2PL, 3PL, GRM, mixed GRM;
-a latent Z is drawn) or not (logit 2PL/3PL, GPCM/PCM; no Z, updated by MH
-against the node likelihood).  At an augmented node, on the cells where Z is
+Every node is either augmented (probit Rasch/1PL, 2PL, 3PL, and a GRM /
+mixed GRM with no free slopes, or binary with slopes; a latent Z is drawn)
+or not (logit 2PL/3PL, the logit GRM, a polytomous discriminating GRM,
+GPCM/PCM; no Z, updated by MH against the node likelihood).  At an augmented
+node, on the cells where Z is
 drawn (its latent mask: every relevant cell, or the U = 0 ability cells at a
 3PL node),
 
@@ -33,14 +35,18 @@ handled in one place.
                         (LogNormal), unless a is shared or correlated
      3PL             sample_U_3pl -> sample_Z on U = 0 -> gibbs_b, gibbs_c_3pl,
                      a as above (ability cells only)
-     GRM             Cowles step (_mh_ordered_thresholds, Z integrated out)
-                     -> sample_Z_grm -> gibbs_thresholds_grm (exact, given Z);
-                     shared thresholds: Z only (step 3)
+     GRM             (augmentable case: probit, a = 1) Cowles step
+                     (_mh_ordered_thresholds, Z integrated out) -> sample_Z_grm
+                     -> gibbs_thresholds_grm (exact, given Z); shared
+                     thresholds: Z only (step 3).  A binary GRM with
+                     discrimination follows the 2PL path above; a logit GRM or
+                     a polytomous discriminating GRM is MH (as logit below).
      mixed GRM       binary items as binary probit, polytomous items as GRM;
                      shared b: Z only (step 3)
      logit / GPCM    a and c by MH (_mh_logit_discrimination,
-                     _mh_logit_guessing) unless a is shared or correlated;
-                     theta and b are updated in steps 3-4
+     (incl. logit    _mh_logit_guessing) unless a is shared or correlated;
+      & disc. GRM)   theta, b/thresholds (and a, for a discriminating GRM) are
+                     updated by MH in steps 2-4
 2. Shared a and c: pooled draw per group (all members; MH with every
    member's likelihood when a member is logit).  Estimated a-group
    variances of uncorrelated groups (MH; truncated-Normal likelihood).

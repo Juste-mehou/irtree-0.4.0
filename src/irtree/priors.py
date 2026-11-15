@@ -791,8 +791,9 @@ class Priors:
         # b.binary and b.poly: sub-group priors for mixed-format nodes.
         # Mixed nodes have both binary items (Normal prior b.binary; Gibbs
         # given Z at GRM nodes) and polytomous items (Normal prior b.poly,
-        # ordered; Cowles step + exact truncated-prior Gibbs at GRM nodes,
-        # item-wise MH at GPCM nodes).  Both priors enter the updates.
+        # ordered; Cowles step + exact truncated-prior Gibbs at augmentable
+        # GRM nodes, item-wise MH at GPCM and non-augmentable GRM nodes).
+        # Both priors enter the updates.
         param_nodes["b.binary"] = list(mixed_nodes)
         param_nodes["b.poly"]   = list(mixed_nodes)
         priors._param_nodes = param_nodes

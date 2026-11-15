@@ -11,9 +11,9 @@ data augmentation, so their parameters are drawn by exact **Gibbs** steps:
 traits, difficulties, GRM thresholds, discriminations under the default
 truncated-Normal prior, 3PL guessing (Béguin–Glas), covariate effects and missing
 covariate values. **Metropolis–Hastings** is used only where no closed-form
-conditional exists: every parameter of logit, GPCM and custom nodes,
-discriminations under a LogNormal prior, non-conjugate variances and LKJ
-correlations. Extra moves (a Cowles threshold step, a location move and
+conditional exists: every parameter of logit, GPCM and custom nodes, the
+logit GRM and the polytomous discriminating GRM, discriminations under a
+LogNormal prior, non-conjugate variances and LKJ correlations. Extra moves (a Cowles threshold step, a location move and
 interweaving between covariate effects and the parameters they shift) keep the
 chains mixing.
 
@@ -92,7 +92,7 @@ Data with person and item ids can be loaded from data frames or CSV files with
 | Capability | Options |
 |---|---|
 | **Trees** | disengagement (dichotomous / trichotomous), distractor, ERS, any mapping matrix |
-| **Node models** | Rasch, 2PL, 3PL (probit or logit), GRM, GPCM, PCM, mixed-format (binary and polytomous items in one node), custom likelihood; one slope per item or one shared slope per node |
+| **Node models** | Rasch, 2PL, 3PL (probit or logit), GRM (probit or logit; optional discrimination), GPCM, PCM, mixed-format (binary and polytomous items in one node), custom likelihood; one slope per item or one shared slope per node |
 | **Priors** | Normal, LogNormal, TruncNormal, Beta, InvGamma, HalfNormal, LKJ, InverseWishart; defaults per parameter, with the θ variance fixed at 1 where slopes are free (identification) |
 | **Covariates** | person (X), item (Q), person×item (W), entering any node; missing values drawn as parameters each iteration |
 | **Sharing / correlation** | share θ, b, a, c or covariate effects across nodes; correlated θ (all dimensions or chosen blocks), correlated b or a across nodes |

@@ -57,13 +57,13 @@ Section 0 → Section 1 → Q2.0–Q2.2b → Section 4 → Q2.3–Q2.3a → Sect
 | Q0.3e | **New**: shared traits for custom trees | Without it a custom tree cannot share a trait (`node_to_latent`) |
 | Q1.5 | **New**: missing-value codes | Needed by `load_data`; the draft's closing note referred to it but no question asked it |
 | Q1.6 | **New** (optional): covariate formulas | `load_data(formulas=...)` |
-| Q2.1 / Q2.2 | Merged into one model question (Q2.1); Q2.2 retired | Link and model asked separately allow pairs that do not exist (probit GPCM, logit GRM); PCM was missing |
-| Q2.2a | GRM removed from the list | GRM nodes have no discrimination |
+| Q2.1 / Q2.2 | Merged into one model+link question (Q2.1); Q2.2 retired | One readable choice per node. GPCM/PCM are logit-only (probit GPCM is not a standard adjacent-category model); the GRM offers both links (`grm` / `logit-grm`). PCM was missing |
+| Q2.2a | GRM kept in the discrimination list (optional, default off) | Samejima's 2-parameter GRM is supported; a discriminating GRM is sampled by MH when polytomous, and as a 2PNO (exact Gibbs) when binary |
 | Q2.2b | Outcome count taken from the tree; only homogeneous vs mixed asked | The number of outcomes is fixed by Section 0 |
 | Q2.3 | Asked after Section 4; choices propagate across shared traits and shared b | Identical declarations are required, else validation fails |
 | Q3.1–Q3.2 | Only priors the sampler honours; θ mean fixed at 0; scope (all nodes / one node) added; thresholds, missing-covariate priors and slope variance added | `priors.set()` rejects the rest (0.4 fixes) |
 | Q3.3b–c | Shifted Beta and bounded Normal kept for two-member blocks; a-correlation also covers logit nodes with slopes | Both are implemented; logit and GPCM nodes have slopes |
-| Q4.2–Q4.3 | Slope sharing excludes GRM and one-slope nodes; guessing sharing is probit 3PL only | Constraint validation |
+| Q4.2–Q4.3 | Slope sharing requires every member to estimate per-item slopes (so it excludes slope-free nodes — Rasch, PCM, a discrimination-free GRM — and `common_discrimination` nodes); guessing sharing is probit 3PL only | Constraint validation |
 | Q5.1 | Minimum 1600 iterations in evidence mode for every model | Burn-in floor 600 + 1000 kept draws, Gibbs or not |
 | Q5.2a | Meaning of `n_warmup` in each mode corrected | Cap for models with MH, burn-in for pure-Gibbs models |
 | Q5.7 | "Cuts burn-in 2–5×" removed | Never measured |
@@ -291,6 +291,7 @@ Section 4.
   | 2PL, logit | 2 | `LogitTwoPLNode` (`"logit-2pl"`) |
   | 3PL, logit | 2 | `LogitThreePLNode` (`"logit-3pl"`) |
   | GRM (graded response), probit | ≥ 2 | `GRMNode` (`"grm"`) |
+  | GRM (graded response), logit | ≥ 2 | `GRMNode(link="logit")` (`"logit-grm"`) |
   | GPCM (generalized partial credit), logit | ≥ 2 | `GPCMNode` (`"gpcm"`) |
   | PCM (partial credit, a = 1), logit | ≥ 2 | `PCMNode` (`"pcm"`) |
   | custom | any | a user `CustomNode` subclass (code, not a choice) |
@@ -298,6 +299,10 @@ Section 4.
 - **Default:** Rasch / 1PL, probit (binary nodes); GRM (polytomous nodes)
 - **Asked when:** always, per node
 - **Maps to:** `node_models[r] = make_node(key, ...)`
+- **Note:** a GRM is discrimination-free by default (Samejima's 1-parameter
+  graded model). To estimate slopes (Samejima's 2-parameter GRM) pass
+  `discrimination=True`; a discriminating polytomous GRM is sampled by MH, a
+  binary one by the exact 2PNO Gibbs. GPCM/PCM are logit-only here.
 - **Custom:** the form records a reference to the user's class; writing the
   class (its `log_prob`) is Input 3 territory. A custom node is updated by MH.
 
@@ -308,7 +313,7 @@ Section 4.
 - **Type:** single
 - **Options:** per item · common
 - **Default:** per item
-- **Asked when:** Q2.1 ∈ {2PL, 3PL (probit or logit), GPCM}
+- **Asked when:** Q2.1 ∈ {2PL, 3PL (probit or logit), GPCM, or a GRM with `discrimination=True`}
 - **Maps to:** `common_discrimination=False / True`
 
 ### Q2.2b: Do all items at node r have the same number of outcomes?

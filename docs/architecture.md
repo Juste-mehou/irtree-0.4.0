@@ -132,10 +132,11 @@ every conjugate parameter has a standard full conditional:
 | Missing covariate features | Multivariate Normal | Exact Gibbs |
 | Correlations (LKJ) | No closed form | MH (Fisher-z / vine) |
 
-> **Net effect.** A tree of probit Rasch, 2PL, 3PL and GRM nodes with the
-> default priors is pure Gibbs apart from the GRM Cowles step and any
-> estimated correlation. MH enters only where no closed form exists: logit,
-> GPCM and custom nodes; LogNormal slopes; HalfNormal variance priors; LKJ
+> **Net effect.** A tree of probit Rasch, 2PL, 3PL and discrimination-free
+> GRM nodes with the default priors is pure Gibbs apart from the GRM Cowles
+> step and any estimated correlation. MH enters only where no closed form
+> exists: logit, GPCM and custom nodes; the logit GRM and the polytomous
+> discriminating GRM; LogNormal slopes; HalfNormal variance priors; LKJ
 > correlations; estimated slope variances.
 
 ## 2.3 Why probit is the default, and how logit fits in
@@ -203,7 +204,7 @@ all of them:
 -   **Scale.** On a dimension whose nodes all have free slopes,
     `Priors.from_spec` fixes σ² = 1 (the usual 2PL convention), flagged as
     automatic in `priors.summary()`. A dimension with at least one
-    slope-free node (Rasch, GRM, PCM) already has its scale fixed by a = 1,
+    slope-free node (Rasch, a discrimination-free GRM, PCM) already has its scale fixed by a = 1,
     so σ² is estimated there; fixing it too would be a second, substantive
     restriction. A user `priors.set("theta", ...)` replaces the default.
 -   **Correlations.** Correlations are scale-free (Corr(θ₁/c₁, θ₂/c₂) =
@@ -328,17 +329,24 @@ identical results (§10).
 # 4. Polytomous and 3PL Node Models
 
 The package supports the two standard step-function families (Penfield,
-2014): cumulative (GRM, augmentable) and adjacent-category (GPCM/PCM, not
-augmentable).
+2014): cumulative (GRM; augmentable as a probit node without free slopes, or
+binary with slopes) and adjacent-category (GPCM/PCM, never augmentable).
 
-## 4.1 GRM — cumulative probit (augmentable)
+## 4.1 GRM — cumulative (probit or logit)
 
-Samejima (1969) cumulative step functions Ψ_k(θ) = Φ(θ + offset − τ_k),
-with category probabilities as differences of adjacent Ψ. Thresholds must
-be ordered per item; `GRMNode.log_prob` returns −∞ for disordered
-thresholds, so any MH proposal that violates order is rejected. The
-threshold array has shape [I, M−1]. GRM nodes have no discrimination
-(a = 1).
+Samejima (1969) cumulative step functions Ψ_k(θ) = F(a_i(θ + offset − τ_k)),
+with category probabilities as differences of adjacent Ψ. The link F is
+selectable: `link='probit'` (default) uses the normal ogive Φ — Samejima's
+base case, augmentable — and `link='logit'` uses the logistic CDF
+(Samejima's eq. 5-36, the common default in other IRT software; updated by
+MH). Thresholds must be ordered per item under either link; `GRMNode.log_prob`
+returns −∞ for disordered thresholds, so any MH proposal that violates order
+is rejected. The threshold array has shape [I, M−1]. Discrimination is off by
+default (a_i = 1); `discrimination=True` estimates Samejima's slope a_i (one
+per item, or one per node with `common_discrimination=True`). A *polytomous*
+discriminating GRM is sampled by MH (the a_i·τ_k cutpoints couple a_i to the
+thresholds, so no augmented-Gibbs draw exists); a *binary* one is the 2PNO
+and keeps the exact 2PL Gibbs path (§4.3).
 
 ## 4.2 GPCM and PCM — adjacent-category logit (not augmentable)
 
@@ -355,8 +363,14 @@ a = 1 (Masters, 1982). Every parameter is updated by MH (§9.10).
 
 ## 4.3 GRM updates
 
-Given Z, the GRM latent model is `Z_pi ~ N(θ_p + offset_pi, 1)` with
-category m iff τ_{i,m−1} < Z_pi ≤ τ_{i,m}.
+These updates apply to an **augmentable** GRM node — probit, with no free
+slopes (a_i = 1). A logit GRM, or a polytomous probit GRM with
+`discrimination=True`, is not augmentable and is updated by MH against
+`log_prob` like a logit/GPCM node (§9.10); a binary probit GRM with
+discrimination takes the 2PL path of §4.4 instead.
+
+Given Z, the augmentable GRM latent model is `Z_pi ~ N(θ_p + offset_pi, 1)`
+with category m iff τ_{i,m−1} < Z_pi ≤ τ_{i,m}.
 
 -   **θ:** the statistic is Σ Z (no b term): the thresholds carry the
     location.
@@ -741,8 +755,11 @@ class NodeModel(ABC):
     n_outcomes: int
 
     @property
-    def augmentable(self) -> bool:      # derived from the link, stated once
+    def augmentable(self) -> bool:      # base default; subclasses may override
         return self.link == "probit"
+    # GRMNode overrides this: a probit GRM is augmentable only without free
+    # slopes, or binary with slopes (the 2PNO); a polytomous discriminating
+    # GRM is sampled by MH.
 
     @abstractmethod
     def log_prob(self, y_star, theta_r, b_r, a_r=None, c_r=None, offset=None):
@@ -755,15 +772,15 @@ class NodeModel(ABC):
 | `ProbitRaschNode` | probit | Gibbs | Default binary node |
 | `ProbitTwoPLNode` | probit | Gibbs (a: truncated Normal default; MH under LogNormal) | |
 | `ProbitThreePLNode` | probit | Gibbs (Béguin-Glas U for c) | §4.4 |
-| `GRMNode(n_outcomes=M)` / `GRMNode(pseudo_item_outcomes=...)` | probit | Gibbs + Cowles step | No discrimination; mixed format §4.5 |
+| `GRMNode(n_outcomes=M, link=…, discrimination=…)` | probit (default) / logit | probit, no free slopes: Gibbs + Cowles; binary slopes: 2PL Gibbs; else MH | Cumulative, ordered thresholds; §4.1; mixed format §4.5 |
 | `LogitRaschNode`, `LogitTwoPLNode`, `LogitThreePLNode` | logit | MH | For comparability with logit software |
 | `GPCMNode`, `PCMNode` | logit | MH | Adjacent-category; PCM has a = 1 |
 | `CustomNode` | custom | MH on the user's `log_prob` | `augmentable` is always False |
 
 **`make_node(kind, **kwargs)`** builds a node from a string (`NODE_TYPES`):
 `"rasch"`/`"1pl"`, `"2pl"`, `"3pl"` (probit), `"logit-rasch"`, `"logit-2pl"`,
-`"logit-3pl"`, `"grm"`, `"gpcm"`, `"pcm"`, `"custom"`, so a tree can be
-specified one readable line per node.
+`"logit-3pl"`, `"grm"` / `"logit-grm"`, `"gpcm"`, `"pcm"`, `"custom"`, so a
+tree can be specified one readable line per node.
 
 **Covariates are declared per instance**:
 `person_covariates`, `item_covariates`, `pi_covariates`, each `None`
@@ -1071,8 +1088,10 @@ progress=True, ...)` runs one chain and returns an `MCMCResult`
 
 ### One iteration
 
-Every node is either augmented (probit: Rasch, 2PL, 3PL, GRM, mixed GRM; Z is
-drawn) or not (logit 2PL/3PL, GPCM/PCM, custom; MH on the node likelihood).
+Every node is either augmented (probit Rasch, 2PL, 3PL, and GRM / mixed GRM
+without free slopes or binary with slopes; Z is drawn) or not (logit nodes
+including the logit GRM, the polytomous discriminating GRM, GPCM/PCM, custom;
+MH on the node likelihood).
 The stages, in order:
 
 1.  **Node loop.** Binary probit: `sample_Z` → `gibbs_b` (unless b is

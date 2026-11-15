@@ -921,8 +921,9 @@ def logit_scale_factors(param_names, data, spec, node_models, priors,
     the probit one.  With eta = a (theta - b + offset), the factor 1.702 is
     carried by whichever quantity is free to carry the latent scale:
 
-    * a latent dimension with a probit node **without** slopes (Rasch, GRM)
-      and no slope-free node of another link: that node's a stays 1, so the
+    * a latent dimension with a probit node **without** slopes (Rasch, a
+      discrimination-free GRM) and no slope-free node of another link: that
+      node's a stays 1, so the
       theta metric is stretched.  theta, b, thresholds, covariate effects
       (beta, kappa, gamma) are multiplied by s = 1.702, variances by s**2.
     * any other dimension (s = 1): the theta metric is kept.

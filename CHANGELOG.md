@@ -7,6 +7,16 @@ All notable changes to `irtree` are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `GRMNode(link="logit")`: the logistic graded response model (Samejima's
+  eq. 5-36), alongside the default probit (normal-ogive) GRM. Added
+  `make_node` keys `"logit-grm"` and `"probit-grm"`. A logit GRM is sampled by
+  MH (cumulative thresholds, ordering enforced by `log_prob`).
+- `GRMNode(discrimination=True)`: Samejima's 2-parameter GRM (per-item slope
+  `a_i`, or one shared slope with `common_discrimination=True`); off by
+  default (`a_i = 1`). A polytomous discriminating GRM is sampled by MH (the
+  `a_i·τ_k` cutpoints couple the slope to the thresholds); a binary one is the
+  2PNO and keeps the exact 2PL Gibbs path. Previously a discrimination on a
+  GRM was silently ignored.
 - `center_covariates(M, columns=None, names=None, missing_codes=(99,), scale=False)`:
   centers (optionally standardizes) X, Q or W arrays over their observed
   entries before `expand_data`; constant columns such as an intercept and
