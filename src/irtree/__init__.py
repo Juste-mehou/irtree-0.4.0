@@ -148,6 +148,14 @@ from irtree.priors import (
 )
 
 # ---------------------------------------------------------------------------
+# High-level model object (fluent builder over the functional API)
+# ---------------------------------------------------------------------------
+from irtree.model import (
+    IRTree,
+    node,
+)
+
+# ---------------------------------------------------------------------------
 # Progress monitoring (dependency-free)
 # ---------------------------------------------------------------------------
 from irtree.progress import (
@@ -193,6 +201,8 @@ __all__ = [
     "PosteriorSummary", "WAICResult", "LOOResult",
     # fit
     "irtree_fit", "IRTreeFit",
+    # high-level model object
+    "IRTree", "node",
     # progress
     "ProgressReporter", "mean_acceptance",
 ]
