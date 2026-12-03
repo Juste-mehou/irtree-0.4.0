@@ -35,7 +35,13 @@ handled in one place.
                      a as above (ability cells only)
      GRM             Cowles step (_mh_ordered_thresholds, Z integrated out)
                      -> sample_Z_grm -> gibbs_thresholds_grm (exact, given Z);
-                     shared thresholds: Z only (step 3)
+                     shared thresholds: Z only (step 3).  With
+                     discriminations (polytomous, a and thresholds of this
+                     node alone): a by MH with Z integrated out
+                     (_mh_logit_discrimination on the GRM likelihood) after
+                     the Cowles step, then Z ~ N(a(theta + offset), 1)
+                     truncated to (a tau_m, a tau_m+1] and the thresholds
+                     given Z / a
      mixed GRM       binary items as binary probit, polytomous items as GRM;
                      shared b: Z only (step 3)
      logit / GPCM    a and c by MH (_mh_logit_discrimination,
@@ -1143,7 +1149,9 @@ def _build_adapt_states(
                              bounded NormalPrior and TruncNormalPrior use
                              Gibbs at probit nodes and are excluded
         'a_mh_{r}'           one per non-augmentable node r with discrimination
-                             (logit 2PL/3PL, GPCM): item-wise MH on log a
+                             (logit 2PL/3PL, GPCM), and per polytomous probit
+                             GRM node with discrimination (Z integrated out):
+                             item-wise MH on log a
         'c_mh_{r}'           one per non-augmentable node r with guessing
                              (logit 3PL): item-wise MH on logit c
         'log_sigma_{d}'      one per latent dim d whose first node has a
@@ -1243,7 +1251,9 @@ def _build_adapt_states(
     # a_{r} path.  Per-item (or shared-scalar) updates → scalar-optimal target.
     for r in range(R):
         nm = node_models[r]
-        if not nm.augmentable and nm.has_discrimination:
+        # A polytomous discriminating probit GRM is augmented, but its a moves
+        # with Z integrated out (the joint Cowles step), like a logit node's.
+        if (not nm.augmentable or _is_joint_cowles_candidate(nm)) and nm.has_discrimination:
             states[f"a_mh_{r}"] = make_adapt_state(
                 n_warmup, target=target_accept(1), evidence=evidence)
         if not nm.augmentable and nm.has_guessing:
@@ -1650,6 +1660,45 @@ def _classify_nodes(node_models: list[NodeModel]) -> list[_NodeDispatch]:
     return dispatches
 
 
+def _is_joint_cowles_candidate(nm: NodeModel) -> bool:
+    """A probit GRM node with discriminations and only polytomous items."""
+    return (isinstance(nm, GRMNode) and nm.link == "probit"
+            and nm.has_discrimination and nm.n_outcomes > 2
+            and not nm.is_mixed)
+
+
+def _route_grm_discrimination(node_models, constraints, R):
+    """Node list for one run: discriminating probit GRM nodes whose
+    discriminations or thresholds are shared or correlated across nodes go
+    to the Metropolis-Hastings path.
+
+    A polytomous discriminating GRM node is augmented with the joint Cowles
+    step (a_i and tau_i moved with Z integrated out, then Z redrawn), which
+    is written for an a and thresholds that belong to that node alone.  The
+    pooled a draws (a-sharing, a-correlation) regress Z on the linear
+    predictor, which ignores that a_i also scales the cut points, and the
+    pooled threshold step redraws Z without a; so those configurations keep
+    the MH path they had.  The routed nodes are run-local shallow copies
+    with ``_joint_cowles = False``; the caller's objects are not modified.
+    """
+    con = constraints if constraints is not None else NO_CONSTRAINTS
+    a_groups = con.a_groups_for(R)
+    a_n2g = con.a_node_to_group_for(R)
+    a_corr = con.a_node_to_corr_group_for(R)
+    b_groups = con.b_groups_for(R)
+    b_n2g = con.b_node_to_group_for(R)
+    out = list(node_models)
+    for r, nm in enumerate(node_models):
+        if not (_is_joint_cowles_candidate(nm) and nm.augmentable):
+            continue
+        if (len(a_groups[a_n2g[r]]) > 1 or a_corr[r] is not None
+                or len(b_groups[b_n2g[r]]) > 1):
+            routed = copy.copy(nm)
+            routed._joint_cowles = False
+            out[r] = routed
+    return out
+
+
 def _flatten_mixed_b(b_params: NodeBParams, I: int) -> np.ndarray:
     """Flatten NodeBParams into item-index order for chain storage.
 
@@ -1898,6 +1947,10 @@ def run_chain(
     # never called, so violations went unchecked.
     if constraints is not None and spec is not None:
         constraints.validate(spec, node_models)
+
+    # Discriminating probit GRM nodes with shared or correlated a or
+    # thresholds stay on the MH path (run-local copies; see the helper).
+    node_models = _route_grm_discrimination(node_models, constraints, R)
 
     cov_index = _dp.resolve_covariate_indices(
         node_models, data, spec=spec, constraints=constraints,
@@ -2287,6 +2340,14 @@ def run_chain(
         ap = priors.resolve("a", a_reps[g_])
         v = getattr(ap, "variance", 0.5)
         return float(v) if isinstance(v, (int, float)) else 0.5
+
+    def _a_prior_now(r_):
+        """Node r_'s a prior, carrying the group's current variance when that
+        variance is estimated (the prior then holds a PriorSpec there)."""
+        pr = priors.resolve("a", r_)
+        if isinstance(getattr(pr, "variance", None), PriorSpec):
+            pr = dataclasses.replace(pr, variance=_a_group_var(a_node_to_g[r_]))
+        return pr
 
     # Pre-resolve InvWishart params for each b-corr group (fills vague defaults)
     b_corr_iw_params = []  # list[(Psi0, nu0)] per b-corr group
@@ -2854,12 +2915,19 @@ def run_chain(
                                 if isinstance(_bp_var_raw, PriorSpec)
                                 else float(_bp_var_raw))
                     _own_tau = g_b not in _tau_pooled_set
+                    # With discriminations the cut points are a_i tau_ik, so
+                    # given Z, a_i and tau_i pin each other.  Both move with Z
+                    # integrated out (Cowles step for tau, log-scale random
+                    # walk for a), then Z is redrawn given them: a joint
+                    # update of (a_i, tau_i, Z_.i).
+                    _a_grm = a_r if d_info.has_discrimination else None
                     if _own_tau:
                         # Cowles step: thresholds with Z integrated out, then Z
                         # redrawn below given them.
-                        def _cl(Tm, r=r, theta_r=theta_r, _offset=_offset, T_r=T_r):
+                        def _cl(Tm, r=r, theta_r=theta_r, _offset=_offset, T_r=T_r,
+                                _a=_a_grm):
                             lp = node_models[r].log_prob(
-                                data.Y_star[r], theta_r, Tm, offset=_offset)
+                                data.Y_star[r], theta_r, Tm, a_r=_a, offset=_offset)
                             return np.where(T_r, lp, 0.0).sum(axis=0)
                         _key_t = f"tau_mh_{g_b}"
                         _st_t = adapt_states[_key_t].step_size if _key_t in adapt_states else 1.0
@@ -2870,10 +2938,26 @@ def run_chain(
                         if _key_t in adapt_states and t < adapt_until:
                             adapt_states[_key_t] = adapt_step(
                                 adapt_states[_key_t], float(np.mean(_acc_t)), t)
+                    if _a_grm is not None:
+                        # a with Z integrated out: the graded response
+                        # likelihood itself, per item (one scalar when the
+                        # node has a common discrimination).  Only this node
+                        # uses this a (_route_grm_discrimination).
+                        _key_a = f"a_mh_{r}"
+                        _st_a = adapt_states[_key_a].step_size if _key_a in adapt_states else 0.3
+                        _a_new, _acc_a = _mh_logit_discrimination(
+                            node_models[r], data.Y_star[r], T_r, theta_r,
+                            params["b"][g_b], _a_grm, None, _offset,
+                            _a_prior_now(r), _st_a, rng, common=_common_a[r],
+                        )
+                        params["a"][g_a] = _a_new
+                        a_r = _a_grm = _a_new
+                        if _key_a in adapt_states and t < adapt_until:
+                            adapt_states[_key_a] = adapt_step(adapt_states[_key_a], _acc_a, t)
                     Z[r] = _gibbs.sample_Z_grm(
                         data.Y_star[r], theta_r, params["b"][g_b],
                         T_r, row_idx, col_idx, d_info.n_outcomes, rng,
-                        offset=_offset,
+                        offset=_offset, a=_a_grm,
                     )
                     # theta updated in post-node-loop section (pooled across shared dims)
                     if _own_tau:
@@ -2883,6 +2967,7 @@ def run_chain(
                             d_info.n_outcomes, rng, old_thresholds=params["b"][g_b],
                             mu_0=_bp_mu0,
                             tau2=_bp_tau2,
+                            a=_a_grm,
                         )
                     # Shared thresholds are updated once after the node loop.
 
@@ -3637,7 +3722,10 @@ def run_chain(
                 if dispatch[r_].is_mixed:
                     Z[r_][:, node_models[r_].poly_idx] += c_
                 elif dispatch[r_].is_polytomous:
-                    Z[r_] += c_
+                    # Z = a(theta + offset) + eps with cut points a tau: the
+                    # shift that keeps both is a_i c (c when a_i = 1).
+                    a_sh = _a_cur(r_) if dispatch[r_].has_discrimination else None
+                    Z[r_] += c_ if a_sh is None else c_ * np.asarray(a_sh)[None, :]
         if _shift_dims:
             theta_matrix = np.column_stack([params["theta"][d_] for d_ in range(D)])
 
@@ -4299,6 +4387,18 @@ def run_chain(
                 new_shift = Qd @ kap_new
                 params["kappa"][g] = kap_new
                 params["b"][gb] = eta + (new_shift[:, None] if b_arr.ndim == 2 else new_shift)
+                if b_arr.ndim == 2:
+                    # At an augmented GRM node q'kappa sits in the mean of Z
+                    # and tau in its cut points.  Both just moved by delta_i,
+                    # so Z moves by a_i delta_i as well; otherwise the latent
+                    # responses would no longer match their outcomes or the
+                    # latent regression.  (A binary node needs nothing: its
+                    # location b - q'kappa is unchanged.)
+                    delta = new_shift - shift
+                    for r_m in members:
+                        if dispatch[r_m].is_augmentable and dispatch[r_m].is_polytomous:
+                            a_m = _a_cur(r_m) if dispatch[r_m].has_discrimination else None
+                            Z[r_m] += (delta if a_m is None else np.asarray(a_m) * delta)[None, :]
 
             if cov_index.x_groups:
                 _Sig = _theta_Sigma()

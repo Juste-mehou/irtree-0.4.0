@@ -276,6 +276,7 @@ def sample_Z_grm(
     n_outcomes: int,
     rng:        np.random.Generator,
     offset:     np.ndarray | None = None,
+    a:          np.ndarray | None = None,
 ) -> np.ndarray:
     """Draw latent augmentation variables Z for polytomous probit GRM nodes.
 
@@ -294,6 +295,16 @@ def sample_Z_grm(
     Key difference from binary sample_Z: mean is θ_p (not θ_p − b_i),
     because in the GRM item information lives in the thresholds.
 
+    With discriminations ``a`` (Samejima's two-parameter GRM,
+    Ψ_k = Φ(a_i(θ_p + offset_pi − τ_{i,k}))), both the mean and the cut
+    points carry a_i:
+
+        Z_pi ~ N(a_i(θ_p + offset_pi), 1),
+        Y*_pi = m   iff   a_i τ_{i,m} < Z_pi ≤ a_i τ_{i,m+1},
+
+    so Z = a(core + offset) + ε, the same latent regression as every other
+    augmented node.  a_i > 0 is required (it is, under every a prior).
+
     Parameters
     ----------
     Y_star     : ndarray [P × I], pseudo-responses in {0, ..., M-1}
@@ -306,6 +317,8 @@ def sample_Z_grm(
     rng        : numpy Generator
     offset     : ndarray [P × I] or None — raw covariate linear predictor,
                  added to the mean: Z_pi ~ N(θ_p + offset_pi, 1)
+    a          : ndarray [I] or None — positive discriminations; None means
+                 a_i = 1 (the GRM without discriminations).
 
     Returns
     -------
@@ -340,6 +353,12 @@ def sample_Z_grm(
     mu = theta[row_idx]
     if offset is not None:
         mu = mu + offset[row_idx, col_idx]
+    if a is not None:
+        # a_i > 0 scales the mean and the cut points alike; ±inf stay ±inf.
+        a_rel = np.asarray(a, dtype=np.float64)[col_idx]
+        mu = a_rel * mu
+        lower = a_rel * lower
+        upper = a_rel * upper
 
     phi_lo = np.where(np.isfinite(lower), _Phi(lower - mu), 0.0)
     phi_hi = np.where(np.isfinite(upper), _Phi(upper - mu), 1.0)
@@ -347,7 +366,14 @@ def sample_Z_grm(
     U = rng.uniform(phi_lo, phi_hi)
     U = np.clip(U, 1e-14, 1.0 - 1e-14)
 
-    Z[row_idx, col_idx] = mu + _Phi_inv(U)
+    z_rel = mu + _Phi_inv(U)
+    # An interval more than ~7.6 sd from the mean underflows in linear space
+    # (the clip above then puts the draw outside it).  Redraw those cells in
+    # log space; the random stream of every other cell is unchanged.
+    far = ~((z_rel > lower) & (z_rel <= upper))
+    if np.any(far):
+        z_rel[far] = truncnorm_draw(mu[far], 1.0, lower[far], upper[far], rng)
+    Z[row_idx, col_idx] = z_rel
     return Z
 
 
@@ -668,6 +694,7 @@ def gibbs_thresholds_grm(
     old_thresholds: np.ndarray | None = None,
     mu_0:           float = 0.0,
     tau2:           float = 4.0,
+    a:              np.ndarray | None = None,
 ) -> np.ndarray:
     """Exact Gibbs draw of GRM thresholds (Albert & Chib 1993).
 
@@ -698,12 +725,18 @@ def gibbs_thresholds_grm(
     bounds; they are not noisy measurements of tau, so no Normal likelihood
     term built from them belongs in the draw.
 
+    With discriminations (sample_Z_grm with ``a``), the cut points are
+    a_i tau_{i,k}, so a_i tau_{i,k} < Z_pi  <=>  tau_{i,k} < Z_pi / a_i
+    (a_i > 0): the same draw with every Z_pi replaced by Z_pi / a_i.
+
     Parameters
     ----------
     Z, Y_star, T, row_idx, col_idx, n_outcomes, rng : as for sample_Z_grm
     old_thresholds : ndarray [I x (M-1)], current (ordered) thresholds.
                      None starts from evenly spaced values in (-1, 1).
     mu_0, tau2     : prior mean and (current) prior variance.
+    a              : ndarray [I] or None, the discriminations Z was drawn
+                     with (None: a_i = 1).
 
     Returns
     -------
@@ -718,6 +751,8 @@ def gibbs_thresholds_grm(
         tau = np.array(old_thresholds, dtype=np.float64, copy=True).reshape(I, K)
 
     z_rel = Z[row_idx, col_idx]
+    if a is not None:
+        z_rel = z_rel / np.asarray(a, dtype=np.float64)[col_idx]
     y_rel = np.clip(Y_star[row_idx, col_idx].astype(int), 0, M - 1)
     flat = col_idx * M + y_rel
     max_im = np.full(I * M, -np.inf)

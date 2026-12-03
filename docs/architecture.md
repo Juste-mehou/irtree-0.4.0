@@ -333,12 +333,16 @@ augmentable).
 
 ## 4.1 GRM — cumulative probit (augmentable)
 
-Samejima (1969) cumulative step functions Ψ_k(θ) = Φ(θ + offset − τ_k),
+Samejima (1969) cumulative step functions Ψ_k(θ) = Φ(a_i(θ + offset − τ_k)),
 with category probabilities as differences of adjacent Ψ. Thresholds must
 be ordered per item; `GRMNode.log_prob` returns −∞ for disordered
 thresholds, so any MH proposal that violates order is rejected. The
-threshold array has shape [I, M−1]. GRM nodes have no discrimination
-(a = 1).
+threshold array has shape [I, M−1]. By default a_i = 1; with
+`discrimination=True` a polytomous probit node is still augmented: Z has
+mean a_i(θ + offset) and cut points a_i τ, the thresholds and a_i move by
+MH with Z integrated out (the Cowles step), and θ and the coefficients keep
+their exact updates. Shared or correlated a, shared thresholds, and mixed
+discriminating nodes use MH against the node likelihood.
 
 ## 4.2 GPCM and PCM — adjacent-category logit (not augmentable)
 
@@ -755,7 +759,7 @@ class NodeModel(ABC):
 | `ProbitRaschNode` | probit | Gibbs | Default binary node |
 | `ProbitTwoPLNode` | probit | Gibbs (a: truncated Normal default; MH under LogNormal) | |
 | `ProbitThreePLNode` | probit | Gibbs (Béguin-Glas U for c) | §4.4 |
-| `GRMNode(n_outcomes=M)` / `GRMNode(pseudo_item_outcomes=...)` | probit | Gibbs + Cowles step | No discrimination; mixed format §4.5 |
+| `GRMNode(n_outcomes=M)` / `GRMNode(pseudo_item_outcomes=...)` | probit | Gibbs + Cowles step | a = 1 by default; `discrimination=True`: a and thresholds by Cowles-type MH, θ exact (§4.1); mixed format §4.5 |
 | `LogitRaschNode`, `LogitTwoPLNode`, `LogitThreePLNode` | logit | MH | For comparability with logit software |
 | `GPCMNode`, `PCMNode` | logit | MH | Adjacent-category; PCM has a = 1 |
 | `CustomNode` | custom | MH on the user's `log_prob` | `augmentable` is always False |
