@@ -3,18 +3,19 @@ irtree.model
 ============
 A high-level, fluent model object for specifying and fitting an IRTree.
 
-The functional API (``expand_data`` / ``make_node`` / ``build_default_priors`` /
+The functional API (``load_data`` / ``make_node`` / ``build_default_priors`` /
 ``Constraints`` / ``irtree_fit``) stays the ground truth: this module is a thin,
-validating facade over it. One mutable ``IRTree`` object owns the whole
+validating facade over it.  One mutable ``IRTree`` object owns the whole
 specification, so nothing is passed twice and nothing can desync.
 
-The six irreducible specification groups each have one setter:
+The six specification groups of the questionnaire (``docs/questionnaire.md``)
+each have one setter:
 
     Tree        .tree(spec)
+    Data        .data(responses, categories_start=..., ...)   same arguments as load_data
     Nodes       .nodes([...])          one node model per tree node
-    Data        .data(responses, ...)  covariates declared ONCE, by name
-    Priors      .prior(param, spec)    (or .priors(obj) to inject a built one)
-    Constraints .share(...) / .correlate(...)   (or .constraints(obj))
+    Priors      .prior(param, spec, node=None)   (or .priors(obj) to inject one)
+    Constraints .share(...) / .correlate(...)    (or .constraints(obj))
     Run         .fit(...)              terminal; returns the IRTreeFit
 
 Every configuring method returns ``self``, so the same object reads naturally in
@@ -24,27 +25,33 @@ either style:
     m = IRTree(tree=disengagement_tree(),
                nodes=[node("rasch", person_cov=["female", "escs"]),
                       node("2pl")])
-    m.data(responses=Y, person_cov=cov_df, categories_start=1)
+    m.data("responses.csv", categories_start=1, person_id="id",
+           person_covariates="persons.csv")
     m.prior("theta.correlation", LKJPrior(eta=2.0))
-    m.share(b=[1, 2])
     fit = m.fit(chains=4, iters=3000, seed=42)
 
     # chained style (same object, same result)
     fit = (IRTree()
            .tree(disengagement_tree())
            .nodes([node("rasch", person_cov=["female", "escs"]), node("2pl")])
-           .data(responses=Y, person_cov=cov_df, categories_start=1)
+           .data("responses.csv", categories_start=1, person_id="id",
+                 person_covariates="persons.csv")
            .prior("theta.correlation", LKJPrior(eta=2.0))
-           .share(b=[1, 2])
            .fit(chains=4, iters=3000, seed=42))
 
+``.data()`` goes through :func:`irtree.load_data`, so responses and covariate
+tables are joined by person and item id (never by row order), long or wide
+layouts, formulas and centering all work, and ``categories_start`` is required
+exactly as there.  An already expanded ``PreparedData`` (for example from
+``expand_data`` on NumPy arrays) can be passed instead.
+
 Cross-references are checked the moment both sides are known (a covariate named
-on a node must be declared on the data; a node index in ``.share`` must be in
-range), so errors point at the line that caused them rather than surfacing deep
-in the sampler. ``.fit()`` runs the full check once more before building.
+on a node must exist in the data; a node index in ``.share`` must be in range),
+so errors point at the line that caused them rather than surfacing deep in the
+sampler.  ``.fit()`` runs the full check once more before building.
 
 Node indices in ``.share`` / ``.correlate`` and in ``.prior(..., node=r)`` are
-**1-based**, matching the rest of the package. ``theta`` correlation blocks use
+**1-based**, matching the rest of the package.  ``theta`` correlation blocks use
 1-based latent-dimension indices.
 """
 
@@ -52,15 +59,19 @@ from __future__ import annotations
 
 from typing import Any, Sequence
 
-import numpy as np
-
 from irtree.constraints import Constraints
-from irtree.data_prep import expand_data
+from irtree.data_prep import PreparedData
 from irtree.node_models import NODE_TYPES, NodeModel, make_node
 from irtree.priors import Priors, build_default_priors
 from irtree.tree_spec import IRTreeSpec
 
 __all__ = ["IRTree", "node"]
+
+# irtree_fit keyword names that .fit() exposes under shorter names.
+_RENAMED_FIT_ARGS = {
+    "n_iter": "iters", "n_chains": "chains", "thin_by": "thin",
+    "max_workers": "workers", "warmup_mode": "warmup",
+}
 
 
 # ---------------------------------------------------------------------------
@@ -71,12 +82,14 @@ def node(kind: str, *, person_cov=None, item_cov=None, pi_cov=None, **kwargs) ->
 
     ``node("2pl", person_cov=["female", "escs"])`` is
     ``make_node("2pl", person_covariates=["female", "escs"])``.  Any other
-    keyword (``common_discrimination``, ``link``, ``discrimination``, a custom
-    likelihood, ...) is passed straight through to :func:`make_node`.
+    keyword (``common_discrimination``, ``discrimination``, ``n_outcomes``,
+    ``pseudo_item_outcomes``, ...) is passed straight through to
+    :func:`make_node`.
 
-    Covariates are referenced **by name** here; the names must be declared on
-    the data via :meth:`IRTree.data`.  Bare integer indices are also accepted
-    (and validated against the covariate count at attach time).
+    Covariates are referenced **by name** here; the names must exist in the
+    data attached with :meth:`IRTree.data` (column names of the covariate
+    tables).  Bare integer indices are also accepted (and range-checked when
+    the data arrive).
     """
     if kind not in NODE_TYPES:
         raise ValueError(
@@ -94,32 +107,6 @@ def node(kind: str, *, person_cov=None, item_cov=None, pi_cov=None, **kwargs) ->
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
-def _is_frame(obj) -> bool:
-    """Duck-typed pandas DataFrame check (no pandas import at module load)."""
-    return hasattr(obj, "columns") and hasattr(obj, "values") and hasattr(obj, "index")
-
-
-def _split_cov(cov, what: str):
-    """Normalise a covariate argument to ``(array2d, names)``.
-
-    Accepts a DataFrame (names taken from columns), a ``(array, names)`` pair,
-    or ``None``.  A bare 2-D array is rejected: a name is required so nodes can
-    reference it.
-    """
-    if cov is None:
-        return None, None
-    if _is_frame(cov):
-        names = [str(c) for c in cov.columns]
-        return np.asarray(cov.values, dtype=float), names
-    if isinstance(cov, tuple) and len(cov) == 2:
-        arr, names = cov
-        return np.asarray(arr, dtype=float), [str(n) for n in names]
-    raise TypeError(
-        f"{what} must be a DataFrame or an (array, names) pair so its columns "
-        f"can be referenced by name; got {type(cov).__name__}."
-    )
-
-
 def _cov_refs(n: NodeModel, attr: str):
     """String covariate names referenced on a node for one role, or []."""
     refs = getattr(n, attr, None) or []
@@ -146,7 +133,7 @@ class IRTree:
     def __init__(self, tree: IRTreeSpec | None = None, nodes: Sequence[NodeModel] | None = None):
         self.spec: IRTreeSpec | None = None
         self.node_models: list[NodeModel] | None = None
-        self._data = None                      # PreparedData once .data() runs
+        self._data: PreparedData | None = None
         self._cov_names: dict[str, list[str]] = {"person": [], "item": [], "pi": []}
         # priors: either injected (self._priors_obj) or built from pending ops
         self._priors_obj: Priors | None = None
@@ -163,11 +150,68 @@ class IRTree:
 
     # -- Tree -------------------------------------------------------------
     def tree(self, spec: IRTreeSpec) -> "IRTree":
-        """Set the tree specification (an :class:`IRTreeSpec`)."""
+        """Set the tree specification (an :class:`IRTreeSpec`).
+
+        Replacing the tree discards data already attached, because the data
+        were expanded with the previous tree; call :meth:`data` again.
+        """
         if not isinstance(spec, IRTreeSpec):
             raise TypeError(f"tree must be an IRTreeSpec, got {type(spec).__name__}.")
+        if self._data is not None and spec is not self.spec:
+            self._data = None
+            self._cov_names = {"person": [], "item": [], "pi": []}
         self.spec = spec
         self._check_node_count()
+        return self
+
+    # -- Data -------------------------------------------------------------
+    def data(self, responses, *, categories_start: int | None = None, **load_kwargs) -> "IRTree":
+        """Attach the responses and covariate tables through :func:`load_data`.
+
+        Takes the same arguments as :func:`irtree.load_data` except ``spec``,
+        which comes from :meth:`tree`: ``categories_start`` (required: 1 for
+        codes 1..K, 0 for 0..K-1), ``person_id``, ``item_id``,
+        ``response_col``, ``responses_layout``, ``item_columns``,
+        ``person_covariates``, ``item_covariates``, ``cell_covariates``,
+        ``roles``, ``formulas``, ``missing_codes``,
+        ``covariate_missing_codes``, ``center``, ``scale``, ``verbose``.
+        Covariate tables are joined to the responses by id, and their column
+        names are what nodes reference.
+
+        ``responses`` may instead be an already expanded ``PreparedData``
+        (e.g. from :func:`expand_data` on NumPy arrays); then no other
+        argument applies.
+        """
+        if self.spec is None:
+            raise RuntimeError("set the tree with .tree(...) before .data(...).")
+        if isinstance(responses, PreparedData):
+            if categories_start is not None or load_kwargs:
+                raise TypeError(
+                    "responses is an already expanded PreparedData; "
+                    "categories_start and the load_data options do not apply "
+                    "to it (they were applied when it was built)."
+                )
+            if responses.n_nodes != self.spec.n_nodes:
+                raise ValueError(
+                    f"the PreparedData has {responses.n_nodes} node(s) but the "
+                    f"tree has {self.spec.n_nodes}; expand it with this tree."
+                )
+            prepared = responses
+        else:
+            if "spec" in load_kwargs:
+                raise TypeError("spec comes from .tree(...); do not pass it to .data(...).")
+            from irtree.ingest import load_data   # lazy: keeps pandas out of `import irtree`
+            prepared = load_data(
+                responses, spec=self.spec, categories_start=categories_start, **load_kwargs
+            )
+
+        self._data = prepared
+        self._cov_names = {
+            "person": list(prepared.X_names or []),
+            "item": list(prepared.Q_names or []),
+            "pi": list(prepared.W_names or []),
+        }
+        self._check_cov_refs()
         return self
 
     # -- Nodes ------------------------------------------------------------
@@ -182,62 +226,6 @@ class IRTree:
                 )
         self.node_models = node_list
         self._check_node_count()
-        self._check_cov_refs()
-        return self
-
-    # -- Data -------------------------------------------------------------
-    def data(
-        self,
-        responses,
-        *,
-        person_cov=None,
-        item_cov=None,
-        pi_cov=None,
-        categories_start: int = 1,
-        missing_codes: tuple = (99,),
-    ) -> "IRTree":
-        """Attach the response matrix and declare covariates once, by name.
-
-        ``responses`` is a ``[persons x items]`` matrix of observed categories
-        (array or DataFrame).  ``person_cov`` / ``item_cov`` / ``pi_cov`` are
-        DataFrames (columns name the covariates) or ``(array, names)`` pairs.
-        Those names are what nodes reference.
-
-        ``categories_start`` defaults to 1 (categories coded 1..K, as in every
-        tree in this package); pass 0 for 0-based codes.
-        """
-        if self.spec is None:
-            raise RuntimeError("set the tree with .tree(...) before .data(...).")
-
-        person_ids = item_ids = None
-        if _is_frame(responses):
-            person_ids = list(responses.index)
-            item_ids = [str(c) for c in responses.columns]
-            Y = np.asarray(responses.values, dtype=float)
-        else:
-            Y = np.asarray(responses, dtype=float)
-
-        X, X_names = _split_cov(person_cov, "person_cov")
-        Q, Q_names = _split_cov(item_cov, "item_cov")
-        W, W_names = _split_cov(pi_cov, "pi_cov")
-
-        self._cov_names = {
-            "person": list(X_names or []),
-            "item": list(Q_names or []),
-            "pi": list(W_names or []),
-        }
-
-        self._data = expand_data(
-            Y,
-            self.spec,
-            categories_start=categories_start,
-            missing_codes=missing_codes,
-            X=X, X_names=X_names,
-            Q=Q, Q_names=Q_names,
-            W=W, W_names=W_names,
-            person_ids=person_ids,
-            item_ids=item_ids,
-        )
         self._check_cov_refs()
         return self
 
@@ -291,7 +279,8 @@ class IRTree:
 
         ``theta`` is a block of 1-based latent-dimension indices; ``b`` / ``a``
         are blocks of 1-based node indices whose difficulties / discriminations
-        are correlated across nodes.
+        are correlated across nodes.  The block's prior is set with
+        ``.prior("theta.correlation" | "b.correlation" | "a.correlation", ...)``.
         """
         self._add_constraint_groups(self._corr, {"theta": theta, "b": b, "a": a}, theta_ok=True)
         return self
@@ -335,9 +324,12 @@ class IRTree:
         chains: int = 4,
         iters: int = 2000,
         warmup: str | int = "evidence",
+        n_warmup: int = 0,
+        min_keep: int | None = None,
         seed: int | None = 42,
         thin: int = 1,
         warm_start: bool = True,
+        chain_dtype: str = "float32",
         workers: int | None = None,
         progress: bool = True,
         print_every: int | None = None,
@@ -345,19 +337,37 @@ class IRTree:
     ):
         """Validate, assemble, and run the sampler; return the ``IRTreeFit``.
 
-        ``warmup`` is ``"evidence"`` (adaptive, the default) or an int for a
-        fixed warm-up length.  Remaining keyword arguments pass through to
+        ``warmup`` is ``"evidence"`` (adaptive, the default), ``"fixed"``, or
+        an int as a shortcut for ``"fixed"`` with that many warm-up
+        iterations.  ``n_warmup`` has the meaning it has in
+        :func:`irtree.irtree_fit` for the chosen mode (evidence mode: an
+        optional cap, or the burn-in of a pure-Gibbs model; fixed mode: the
+        warm-up length).  ``min_keep`` is the evidence-mode number of kept
+        draws per chain.  Remaining keyword arguments pass through to
         :func:`irtree.irtree_fit`.
         """
         from irtree.fit import irtree_fit  # local import: fit pulls heavier deps
 
-        self.validate()
+        clash = sorted(set(fit_kwargs) & set(_RENAMED_FIT_ARGS))
+        if clash:
+            hints = ", ".join(f"{k} -> {_RENAMED_FIT_ARGS[k]}=" for k in clash)
+            raise TypeError(f".fit() uses shorter names for these arguments: {hints}")
 
+        if isinstance(warmup, bool) or not isinstance(warmup, (str, int)):
+            raise TypeError("warmup must be 'evidence', 'fixed' or an int.")
         if isinstance(warmup, str):
-            warmup_mode, n_warmup = warmup, 0
+            if warmup not in ("evidence", "fixed"):
+                raise ValueError(f"warmup must be 'evidence', 'fixed' or an int; got {warmup!r}.")
+            warmup_mode = warmup
         else:
+            if n_warmup:
+                raise ValueError(
+                    "give the fixed warm-up length once: warmup=<int>, or "
+                    "warmup='fixed' with n_warmup=<int>."
+                )
             warmup_mode, n_warmup = "fixed", int(warmup)
 
+        self.validate()
         return irtree_fit(
             self._data,
             self.spec,
@@ -368,9 +378,11 @@ class IRTree:
             n_chains=chains,
             warmup_mode=warmup_mode,
             n_warmup=n_warmup,
+            min_keep=min_keep,
             seed=seed,
             thin_by=thin,
             warm_start=warm_start,
+            chain_dtype=chain_dtype,
             max_workers=workers,
             progress=progress,
             print_every=print_every,
@@ -386,7 +398,7 @@ class IRTree:
             raise RuntimeError("no node models set: call .nodes(...).")
         if self._data is None:
             raise RuntimeError("no data set: call .data(...).")
-        self._check_node_count(strict=True)
+        self._check_node_count()
         self._check_cov_refs(strict=True)
         # building priors/constraints runs their own validation
         self._build_priors()
@@ -394,7 +406,7 @@ class IRTree:
         return self
 
     # -- internals --------------------------------------------------------
-    def _check_node_count(self, strict: bool = False) -> None:
+    def _check_node_count(self) -> None:
         if self.spec is None or self.node_models is None:
             return
         n_tree = self.spec.n_nodes
@@ -413,34 +425,33 @@ class IRTree:
             raise ValueError(f"{where}{r} out of range; nodes are 1..{n} (1-based).")
 
     def _check_cov_refs(self, strict: bool = False) -> None:
-        """Every string covariate named on a node must be declared on the data."""
+        """Every covariate named on a node must exist in the attached data."""
         if self.node_models is None:
             return
         have_data = self._data is not None
-        roles = [("person_covariates", "person"), ("item_covariates", "item"),
-                 ("pi_covariates", "pi")]
+        if not have_data and not strict:
+            return  # names can only be checked once the data arrive
+        roles = [("person_covariates", "person", "person_covariates"),
+                 ("item_covariates", "item", "item_covariates"),
+                 ("pi_covariates", "pi", "cell_covariates")]
         for r, nd in enumerate(self.node_models, start=1):
-            for attr, role in roles:
-                names = _cov_refs(nd, attr)
-                if names and not have_data and not strict:
-                    continue  # can't check names until data arrives
+            for attr, role, data_arg in roles:
                 declared = self._cov_names.get(role, [])
-                missing = [nm for nm in names if nm not in declared]
-                if missing and (have_data or strict):
+                missing = [nm for nm in _cov_refs(nd, attr) if nm not in declared]
+                if missing:
                     raise ValueError(
                         f"node {r} references {role} covariate(s) {missing} not "
-                        f"declared on the data (declared: {declared or 'none'}). "
-                        f"Add them in .data({role}_cov=...) or fix the name."
+                        f"found in the data (available: {declared or 'none'}). "
+                        f"Add them through .data({data_arg}=...) or fix the name."
                     )
-                # integer index refs: range-check against declared count
                 idxs = _cov_int_refs(nd, attr)
-                if idxs and have_data:
+                if idxs:
                     k = len(declared)
                     bad = [i for i in idxs if not (0 <= i < k)]
                     if bad:
                         raise ValueError(
                             f"node {r} references {role} covariate index(es) {bad} "
-                            f"but only {k} {role} covariate(s) are declared."
+                            f"but only {k} {role} covariate(s) are in the data."
                         )
 
     def _add_constraint_groups(self, store, groups: dict, theta_ok: bool = False) -> None:

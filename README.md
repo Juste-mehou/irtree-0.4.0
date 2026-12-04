@@ -85,6 +85,25 @@ fit = irtree.irtree_fit(data, spec, nodes, priors=priors, n_iter=3000, n_chains=
 Data with person and item ids can be loaded from data frames or CSV files with
 `irtree.load_data`, which aligns the responses and covariate tables by id.
 
+### The same model as one object
+
+`irtree.IRTree` holds the whole specification (tree, data, nodes, priors,
+sharing, run), with one method per part. It is a thin layer over the
+functions above and gives the same draws.
+
+```python
+m = (irtree.IRTree(tree=irtree.disengagement_tree(binary=True))
+       .data("responses.csv", categories_start=1, person_id="id",     # load_data's arguments
+             person_covariates="persons.csv", center={"X": True})
+       .nodes([irtree.node("rasch", person_cov=["female", "escs"]),   # covariates by column name
+               irtree.node("2pl")])
+       .prior("theta.correlation", irtree.LKJPrior(eta=2.0)))
+fit = m.fit(chains=4, iters=3000, seed=42)
+```
+
+`categories_start` has no default anywhere: say whether the categories are
+coded from 1 or from 0.
+
 ---
 
 ## What's in the box

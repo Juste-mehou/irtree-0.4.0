@@ -7,6 +7,14 @@ All notable changes to `irtree` are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `IRTree` model object and `node()` helper (`irtree.model`): one object holds
+  the tree, data, node models, priors, sharing and correlation blocks, with one
+  chainable method per part (`.tree`, `.data`, `.nodes`, `.prior`/`.priors`,
+  `.share`/`.correlate`/`.constraints`, `.fit`, `.build`). `.data()` takes the
+  arguments of `load_data` (tables joined by id; `categories_start` required)
+  or an already expanded `PreparedData`; nodes reference covariates by column
+  name, checked as soon as the data arrive. `.fit()` passes everything to
+  `irtree_fit` and gives the same draws as the hand-assembled calls (tested).
 - `center_covariates(M, columns=None, names=None, missing_codes=(99,), scale=False)`:
   centers (optionally standardizes) X, Q or W arrays over their observed
   entries before `expand_data`; constant columns such as an intercept and
