@@ -546,7 +546,7 @@ in either convention.
 |----|----|----|
 | **Node and dimension indices** | User input is 1-based ("node 1", `node_to_latent=(1, 2, 2)`, `Constraints(b_shared=[[1, 3]])`, `priors.set(..., node=1)`); display is 1-based | 0-based |
 | **Pseudo-response values in the mapping** | `IRTreeSpec(mapping, values_start=0 or 1)` | 0-based after shift |
-| **Observed categories in the data** | `expand_data(Y, spec, categories_start=0 or 1)`; `irtree_fit(..., categories_start=1)` when passing a raw matrix | 0-based after shift |
+| **Observed categories in the data** | `expand_data(Y, spec, categories_start=0 or 1)` (required, no default); `irtree_fit(..., categories_start=1)` when passing a raw matrix | 0-based after shift |
 
 The `IRTreeSpec` constructor rejects a mapping that mixes conventions across
 nodes and names the nodes that disagree. A consistently 1-based mapping
@@ -690,7 +690,7 @@ PreparedData = NamedTuple(
 
 | Function | Purpose |
 |----|----|
-| `expand_data(Y, spec, categories_start=0, missing_codes=(99,), X=None, Q=None, W=None, ..., X_names=None, Q_names=None, W_names=None, person_ids=None, item_ids=None)` | Returns `PreparedData`; validates Y and covariate shapes; detects missing responses and missing covariate entries |
+| `expand_data(Y, spec, categories_start, missing_codes=(99,), X=None, Q=None, W=None, ..., X_names=None, Q_names=None, W_names=None, person_ids=None, item_ids=None)` | Returns `PreparedData`; validates Y and covariate shapes; detects missing responses and missing covariate entries |
 | `summarize_prepared(data, spec)` | Relevance rates per node, missingness, covariate dimensions |
 | `center_covariates(M, columns=None, names=None, missing_codes=(99,), scale=False)` | Centers (with `scale=True`, standardizes) the columns of X [P, K], Q [I, K] or W [P, I, K] over their observed entries; constant columns (an intercept) and missing entries are left as they are; returns `CenteredCovariates(values, means, scales, transformed)`. For arrays passed straight to `expand_data` |
 | `scale_covariates(M, columns=None, names=None, missing_codes=(99,))` | Divides the selected columns by their standard deviation without centering them (for covariates already centered); same rules and return type |
@@ -720,7 +720,7 @@ default.
 
 ## 9.2a ingest.py — Loading Data Frames
 
-`load_data(responses, *, spec, person_id, item_id, response_col,
+`load_data(responses, *, spec, categories_start, person_id, item_id, response_col,
 responses_layout="auto", person_covariates=None, item_covariates=None,
 cell_covariates=None, roles=None, formulas=None, center=False, scale=False,
 ...)` reads long or wide
@@ -1393,7 +1393,7 @@ fit = irtree.irtree_fit(
     warm_start=True,
     chain_dtype="float32",
     thin_by=1,
-    categories_start=0,         # only for a raw matrix (as in expand_data)
+    categories_start=None,      # required for a raw matrix (0 or 1, as in expand_data); unused for PreparedData
     max_workers=None,           # min(n_chains, cpu_count)
     constraints=None,
     X=None, Q=None, W=None,     # only for a raw matrix; otherwise inside PreparedData

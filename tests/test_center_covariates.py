@@ -31,12 +31,12 @@ def test_load_data_center_option():
     Y = pd.DataFrame({"person_id": list("abcd"), "i1": [0, 1, 2, 1], "i2": [2, 2, 0, 1]})
     xc = pd.DataFrame({"person_id": list("abcd"), "anger": [10, 20, 30, 40], "male": [1, 0, 1, 1]})
     qc = pd.DataFrame({"item_id": ["i1", "i2"], "intercept": [1, 1], "load": [2.0, 5.0]})
-    d = irtree.load_data(Y, spec=spec, person_covariates=xc, item_covariates=qc,
+    d = irtree.load_data(Y, categories_start=0, spec=spec, person_covariates=xc, item_covariates=qc,
                          center={"X": ["anger"], "Q": True}, verbose=False)
     np.testing.assert_allclose(d.X[:, 0], [-15, -5, 5, 15])
     np.testing.assert_allclose(d.X[:, 1], [1, 0, 1, 1])              # not selected
     np.testing.assert_allclose(d.Q, [[1, -1.5], [1, 1.5]])           # intercept kept
-    raw = irtree.load_data(Y, spec=spec, person_covariates=xc, verbose=False)
+    raw = irtree.load_data(Y, categories_start=0, spec=spec, person_covariates=xc, verbose=False)
     np.testing.assert_allclose(raw.X[:, 0], [10, 20, 30, 40])        # default: unchanged
 
 
@@ -54,13 +54,13 @@ def test_load_data_scale_independent_of_center():
     Y = pd.DataFrame({"person_id": list("abcd"), "i1": [0, 1, 2, 1], "i2": [2, 2, 0, 1]})
     xc = pd.DataFrame({"person_id": list("abcd"), "a": [-3.0, -1, 1, 3], "b": [10.0, 20, 30, 40]})
     sd = np.std([-3.0, -1, 1, 3], ddof=1)
-    d = irtree.load_data(Y, spec=spec, person_covariates=xc, scale={"X": ["a"]}, verbose=False)
+    d = irtree.load_data(Y, categories_start=0, spec=spec, person_covariates=xc, scale={"X": ["a"]}, verbose=False)
     np.testing.assert_allclose(d.X[:, 0], np.array([-3, -1, 1, 3]) / sd)   # scaled only
     np.testing.assert_allclose(d.X[:, 1], [10, 20, 30, 40])                # untouched
-    d = irtree.load_data(Y, spec=spec, person_covariates=xc, center={"X": ["b"]},
+    d = irtree.load_data(Y, categories_start=0, spec=spec, person_covariates=xc, center={"X": ["b"]},
                          scale={"X": ["a"]}, verbose=False)
     np.testing.assert_allclose(d.X[:, 0], np.array([-3, -1, 1, 3]) / sd)
     np.testing.assert_allclose(d.X[:, 1], [-15, -5, 5, 15])               # centered only
-    d = irtree.load_data(Y, spec=spec, person_covariates=xc, center=True, scale=True, verbose=False)
+    d = irtree.load_data(Y, categories_start=0, spec=spec, person_covariates=xc, center=True, scale=True, verbose=False)
     np.testing.assert_allclose(d.X.mean(axis=0), 0, atol=1e-12)
     np.testing.assert_allclose(d.X.std(axis=0, ddof=1), 1)
