@@ -96,6 +96,14 @@ from irtree.mcmc_sampler import (
 )
 
 # ---------------------------------------------------------------------------
+# High-level model object (fluent builder over the functional API)
+# ---------------------------------------------------------------------------
+from irtree.model import (
+    IRTree,
+    node,
+)
+
+# ---------------------------------------------------------------------------
 # Node models
 # ---------------------------------------------------------------------------
 from irtree.node_models import (
@@ -145,14 +153,6 @@ from irtree.priors import (
     Priors,
     TruncNormalPrior,
     build_default_priors,
-)
-
-# ---------------------------------------------------------------------------
-# High-level model object (fluent builder over the functional API)
-# ---------------------------------------------------------------------------
-from irtree.model import (
-    IRTree,
-    node,
 )
 
 # ---------------------------------------------------------------------------
