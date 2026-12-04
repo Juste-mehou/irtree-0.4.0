@@ -29,6 +29,14 @@ All notable changes to `irtree` are documented here. The format follows
   NumPy array [chains, draws, parameters].
 
 ### Changed
+- **Breaking: `categories_start` has no default** in `expand_data`,
+  `load_data` and `irtree_fit` (when it receives a raw matrix); a call without
+  it raises a `TypeError` that explains the choice (1 for codes 1..K, 0 for
+  0..K-1). The range check catches most wrong values, but when the lowest or
+  highest category does not occur in the data both values are accepted and
+  every response is read one category off, so the value must be stated.
+  `load_data` checks it before reading any file. Calls that relied on the old
+  default of 0 now pass `categories_start=0`.
 - `DiagnosticReport.posterior_df` (never filled) and `diagnostic_df` are
   removed; `to_dataframe()` returns the `params` table as a plain DataFrame
   (it returned a Styler in notebooks); colours come from `styled()`.

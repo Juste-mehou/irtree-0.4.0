@@ -329,10 +329,25 @@ def _print_covariate_missing_message(
 # Public API
 # ===========================================================================
 
+_CATEGORIES_START_REQUIRED = (
+    "categories_start is required: pass 1 if the observed response categories "
+    "are coded 1..K, or 0 if they are coded 0..K-1.  It has no default because "
+    "a wrong value is not always caught: when the lowest or highest category "
+    "does not occur in the data, every response is read one category off "
+    "without an error."
+)
+
+
+def _require_categories_start(categories_start) -> None:
+    """Raise if ``categories_start`` was not given (it has no default)."""
+    if categories_start is None:
+        raise TypeError(_CATEGORIES_START_REQUIRED)
+
+
 def expand_data(
     Y,
     spec,
-    categories_start: int = 0,
+    categories_start: int | None = None,
     missing_codes: tuple = (99,),
     X=None,
     Q=None,
@@ -356,8 +371,11 @@ def expand_data(
     spec : IRTreeSpec
         Tree specification from ``tree_spec.py``.
     categories_start : int
-        ``1`` if category labels are 1-based (most common in practice),
-        ``0`` if 0-based.  Only 0 and 1 are supported.
+        Required (no default).  ``1`` if category labels are 1-based (most
+        common in practice), ``0`` if 0-based.  Only 0 and 1 are supported.
+        A wrong value is caught only when it pushes an observed code out of
+        range; if the lowest or highest category never occurs, every
+        response would silently shift by one category, so it must be stated.
     missing_codes : tuple of int/float
         Additional sentinels treated as missing.  Default ``(99,)``.
         Pass an empty tuple to detect NaN only.
@@ -411,6 +429,7 @@ def expand_data(
         raise ValueError(
             f"Y must be a 2-D array; got shape {Y.shape}."
         )
+    _require_categories_start(categories_start)
     if categories_start not in (0, 1):
         raise ValueError(
             f"categories_start must be 0 or 1; got {categories_start}. "
@@ -1255,7 +1274,7 @@ def resolve_covariate_indices(
     >>> nms = [ProbitRaschNode(),
     ...        ProbitRaschNode(person_covariates=["ses"]),
     ...        ProbitRaschNode(person_covariates=["ses"])]
-    >>> data = expand_data(Y, ers_spec, X=X, X_names=["ses", "age"])
+    >>> data = expand_data(Y, ers_spec, categories_start=1, X=X, X_names=["ses", "age"])
     >>> ci = resolve_covariate_indices(nms, data, spec=ers_spec)
     >>> ci.x_groups          # dim 0 dropped (no covariate); dim 1 kept
     [[1, 2]]

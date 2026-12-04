@@ -679,7 +679,7 @@ def irtree_fit(
     warm_start:      bool  = True,
     chain_dtype:     str   = "float32",
     thin_by:         int   = 1,
-    categories_start: int  = 0,
+    categories_start: int | None = None,
     max_workers:     int | None = None,
     constraints      = None,
     X                = None,
@@ -752,10 +752,11 @@ def irtree_fit(
         ``'float32'`` (default, 2× memory savings) or ``'float64'``.
     thin_by : int
         Store every ``thin_by``-th post-warmup sample.
-    categories_start : int
-        ``0`` if response categories are 0-based (default, as in
-        ``expand_data`` and ``load_data``), ``1`` if 1-based.  Only used when
-        ``data`` is a raw ndarray.
+    categories_start : int or None
+        Required when ``data`` is a raw ndarray (no default): ``1`` if the
+        response categories are 1-based, ``0`` if 0-based (see
+        ``expand_data``).  Not used for a ``PreparedData``, which was
+        expanded with its own value.
     max_workers : int or None
         Maximum worker processes for ``ProcessPoolExecutor``.
         ``None`` defaults to ``min(n_chains, os.cpu_count())``.
