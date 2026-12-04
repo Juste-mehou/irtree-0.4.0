@@ -105,3 +105,25 @@ def test_common_slope_rejects_an_estimated_slope_variance():
     pr.set("a", TruncNormalPrior(mean=1.0, variance=InvGammaPrior(), lower=0.0), node=1, force=True)
     with pytest.raises(ValueError, match="one slope"):
         _fit(spec, d, nodes, pr, n_iter=600)
+
+
+@pytest.mark.parametrize("kind, kw", [
+    ("rasch", {}), ("logit-rasch", {}), ("pcm", {"n_outcomes": 3}),
+    ("gpcm", {"n_outcomes": 3, "discrimination": False}), ("grm", {"n_outcomes": 3}),
+])
+def test_common_slope_refused_on_a_node_without_slopes(kind, kw):
+    # It used to be accepted and ignored (a = 1 stays), so the user believed
+    # the node had one estimated slope.
+    with pytest.raises(ValueError, match="has no slopes"):
+        irtree.make_node(kind, common_discrimination=True, **kw)
+
+
+@pytest.mark.parametrize("kind, kw", [
+    ("2pl", {}), ("logit-3pl", {}), ("gpcm", {"n_outcomes": 3}),
+    ("grm", {"n_outcomes": 3, "discrimination": True}),
+    ("logit-grm", {"n_outcomes": 3, "discrimination": True}),
+])
+def test_common_slope_accepted_on_a_node_with_slopes(kind, kw):
+    node = irtree.make_node(kind, common_discrimination=True, **kw)
+    assert node.common_discrimination and node.has_discrimination
+

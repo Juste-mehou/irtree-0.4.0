@@ -411,15 +411,25 @@ def hyperparameter_column_names(spec, node_models, priors, constraints=None) -> 
 def _effective_priors(priors: Priors, constraints, R: int) -> Priors:
     """The priors the sampler actually runs with.
 
-    Under an LKJ (or fixed) a.correlation, each correlated a-group whose
-    prior is the package default gets an estimated variance (Half-Normal(0,
-    0.5) on its sd); see run_mcmc.  Returns ``priors`` itself when nothing
-    changes, otherwise an adjusted deep copy.  Shared with fit.to_logit(),
-    which rebuilds the chain layout and must see the same a.variance columns.
+    A declared b or a correlation block whose correlation prior the user did
+    not set is estimated with LKJPrior(eta=1), as declared trait blocks are
+    (the package default, FixedCorrelation(rho=0), would keep the block at 0
+    with no chain column and no warning).  Under an LKJ (or fixed)
+    a.correlation, each correlated a-group whose prior is the package default
+    gets an estimated variance (Half-Normal(0, 0.5) on its sd); see run_mcmc.
+    Returns ``priors`` itself when nothing changes, otherwise an adjusted deep
+    copy.  Shared with fit.to_logit(), which rebuilds the chain layout and
+    must see the same columns.
     """
-    _a_corr_spec0 = priors.type_level.get("a.correlation", FixedCorrelation(rho=0.0))
     _con0 = constraints if constraints is not None else NO_CONSTRAINTS
     _a_corr_groups0 = _con0.a_corr_groups_for(R)
+    user_corr = getattr(priors, "_user_corr", set())
+    for key, groups in (("b.correlation", _con0.b_corr_groups_for(R)),
+                        ("a.correlation", _a_corr_groups0)):
+        if groups and key not in user_corr:
+            priors = copy.deepcopy(priors)
+            priors.type_level[key] = LKJPrior(eta=1.0)
+    _a_corr_spec0 = priors.type_level.get("a.correlation", FixedCorrelation(rho=0.0))
     if _a_corr_groups0 and not isinstance(_a_corr_spec0, InverseWishartPrior):
         _a_default = _make_default_priors()["a"]
         _a_groups0 = _con0.a_groups_for(R)
@@ -2218,9 +2228,11 @@ def run_chain(
         return 1.0, None
 
     def _resolve_a_prior_fn(r: int):
-        a_prior = priors.resolve("a", r)
-        mu_a  = getattr(a_prior, "mean",     0.0)
-        var_a = getattr(a_prior, "variance", 0.5)
+        # _a_prior_now carries the group's current variance when it is
+        # estimated (the prior's own slot then holds a PriorSpec, not a number).
+        a_prior = _a_prior_now(r)
+        mu_a  = float(getattr(a_prior, "mean",     0.0))
+        var_a = float(getattr(a_prior, "variance", 0.5))
         def log_prior_fn(a_vec):
             # The chain works in the coordinate xi = log a, and a LogNormal(mu,var)
             # prior on a IS a Normal(mu,var) prior on xi.  We therefore return the
@@ -2758,7 +2770,8 @@ def run_chain(
                     if a_prior_is_truncnormal[g_a_cur]:
                         # Exact Gibbs: scalar truncated Normal per item,
                         # restricted to ability cells (T_ab / ri_ab / ci_ab).
-                        _a_prior_tn = priors.resolve("a", r)
+                        # _a_prior_now: the current variance when it is estimated.
+                        _a_prior_tn = _a_prior_now(r)
                         params["a"][g_a] = _gibbs.gibbs_a(
                             Z[r], params["theta"][d], params["b"][g_b],
                             ri_ab, ci_ab,
@@ -3176,7 +3189,7 @@ def run_chain(
                 continue
 
             if a_prior_is_truncnormal[g]:
-                _p  = priors.resolve("a", rep)
+                _p  = _a_prior_now(rep)      # current variance when it is estimated
                 m0  = float(getattr(_p, "mean", 1.0))
                 v0  = float(getattr(_p, "variance", 0.5))
                 low = getattr(_p, "lower", 0.0)
@@ -3252,9 +3265,6 @@ def run_chain(
 
             rep_r  = a_reps[g] if a_reps[g] is not None else 0
             aprior = priors.resolve("a", rep_r)
-            mu_a   = float(getattr(aprior, "mean", 1.0))
-            lo_a   = getattr(aprior, "lower", None)
-            hi_a   = getattr(aprior, "upper", None)
             vprior = getattr(aprior, "variance", None)
 
             key   = f"a.variance_{g}"
@@ -3262,10 +3272,10 @@ def run_chain(
             curr  = float(params["a.variance"][g])
             prop  = float(np.exp(math.log(curr) + state.step_size * rng.standard_normal()))
 
-            lp_curr = (_log_trunc_normal_density(a_g, mu_a, curr, lo_a, hi_a)
+            lp_curr = (_log_slope_density(a_g, aprior, curr)
                        + _log_variance_hyperprior(curr, vprior)
                        + math.log(curr))          # Jacobian
-            lp_prop = (_log_trunc_normal_density(a_g, mu_a, prop, lo_a, hi_a)
+            lp_prop = (_log_slope_density(a_g, aprior, prop)
                        + _log_variance_hyperprior(prop, vprior)
                        + math.log(prop))          # Jacobian
 
@@ -5118,6 +5128,26 @@ def _log_trunc_normal_density(
         return -np.inf
 
     return kernel - n * math.log(mass)
+
+
+def _log_slope_density(a, prior, var: float) -> float:
+    """log p(a | var) under the slope prior's family, as a function of var.
+
+    The target of the slope-variance MH block.  A truncated (or bounded)
+    Normal prior is Normal on a itself (``_log_trunc_normal_density``, with
+    its normalising constant).  A LogNormal(mean, var) prior is Normal on
+    log a: the Jacobian 1/a does not depend on var, so it drops out of the
+    acceptance ratio.  Scoring LogNormal slopes with a Normal density on a
+    would pull var toward E[(a - mean)^2] instead of Var(log a).
+    """
+    mean = float(getattr(prior, "mean", 0.0))
+    if isinstance(prior, LogNormalPrior):
+        a = np.asarray(a, dtype=np.float64)
+        if np.any(a <= 0.0):
+            return -np.inf
+        return _log_trunc_normal_density(np.log(a), mean, var, None, None)
+    return _log_trunc_normal_density(a, mean, var, getattr(prior, "lower", None),
+                                     getattr(prior, "upper", None))
 
 
 def _log_variance_hyperprior(v: float, vprior) -> float:
