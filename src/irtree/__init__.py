@@ -203,6 +203,8 @@ __all__ = [
     "irtree_fit", "IRTreeFit",
     # high-level model object
     "IRTree", "node",
+    # questionnaire (loaded on first use)
+    "wizard", "Form",
     # progress
     "ProgressReporter", "mean_acceptance",
 ]
@@ -215,4 +217,8 @@ def __getattr__(name):
         from irtree.ingest import load_data
         globals()["load_data"] = load_data
         return load_data
+    if name in ("wizard", "Form"):
+        from irtree import questionnaire
+        globals()[name] = getattr(questionnaire, name)
+        return globals()[name]
     raise AttributeError(f"module 'irtree' has no attribute {name!r}")

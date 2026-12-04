@@ -42,13 +42,37 @@ the required questions on its path are answered.
 
 ## Order of asking
 
-IDs are stable, but the order differs from the numbering in one place: the
+IDs are stable, but the order differs from the numbering in three places: the
 covariate questions of Section 2 come **after** Section 4, because a covariate on
-a shared parameter must be declared identically on every node that shares it.
+a shared parameter must be declared identically on every node that shares it;
+Q4.4 (pooling γ) comes after them, because it needs the person×item
+declarations of Q2.3; and Q6.2 (outputs) comes before Q6.1, so the reviewed
+program includes the outputs and the confirmation is the last answer.
 
 ```
-Section 0 → Section 1 → Q2.0–Q2.2b → Section 4 → Q2.3–Q2.3a → Section 3 → Section 5 → Section 6
+Section 0 → Section 1 → Q2.0–Q2.2b → Q4.0–Q4.3 → Q2.3–Q2.3a → Q4.4 → Section 3 → Section 5 → Q6.2 → Q6.1
 ```
+
+## Implementation
+
+`irtree.questionnaire` is this document as code, and the shared core of every
+interface (text prompts, notebook form, web page, AI interviewer).
+`questions.py` holds the questions as data, with each one's reachability rule,
+options, default and check. `Form` keeps the answers and works out the rest:
+which questions are asked now, which answers are missing or no longer apply,
+and the checks. `compile.py` writes the program, and the objects are built by
+running that same program. Interface A is `irtree.wizard()`.
+
+A compound question here is split into sub-questions with dotted ids, so that
+every id holds one value: Q1.2 → `Q1.2.table`, `.layout`, `.person_id`,
+`.item_id`, `.response_col`, `.item_columns`, `.categories_start`; Q1.4 →
+`Q1.4.table`, `Q1.4.roles[X|Q|W]`; Q3.2 → `Q3.2.scope`, `.family`, `.mean`,
+`.variance`, `.value`, `.alpha`, `.beta`, `.scale`, `.c_alpha`, `.c_beta`;
+Q3.3c → `Q3.3c.prior`, `.eta`, `.rho`, `.mean`, `.variance`, `.alpha`, `.beta`.
+A question asked per node, covariate kind, prior parameter or correlation
+family carries the index in brackets: `Q2.1[2]`, `Q1.7[X]`, `Q3.2.mean[b]`,
+`Q3.3b[theta]`. An answer is kept only while its question is still asked and the
+answer is still valid, and changing the tree clears the answers of Sections 2–4.
 
 ## What changed from the Week 7 draft
 
@@ -192,14 +216,14 @@ Unreleased).
 
 - **Type:** bool
 - **Default:** no
-- **Asked when:** Q0.1 = custom, or Q0.2a = custom
+- **Asked when:** Q0.1 = custom (Q0.2a = custom already asks for names)
 - **Maps to:** nothing yet
 
 ### Q0.4a: Node names 1…R; category names 1…K
 
 - **Type:** text, one per node and one per category
 - **Default:** required
-- **Asked when:** Q0.4 = yes
+- **Asked when:** Q0.4 = yes, or Q0.2a = custom
 - **Maps to:** `node_names`, `category_names`
 
 ------------------------------------------------------------------------
@@ -420,10 +444,17 @@ else, so a form answer can never run a different model than it says.
 
 - **Type:** multi
 - **Options** (each offered only where the parameter exists):
-  - b: item difficulty (binary items)
-  - thresholds / steps (GRM, GPCM, PCM; mixed nodes: binary and polytomous items separately)
+  - b: item locations, difficulties and thresholds/steps alike (key `"b"`;
+    use the scope at Q3.2 to target one node)
+  - mixed nodes only: b of the binary items (`"b.binary"`) and thresholds of
+    the polytomous items (`"b.poly"`)
   - a: slopes
-  - a variance (estimate the spread of slopes)
+  - a variance (estimate the spread of slopes), offered only at nodes where
+    the sampler supports it: not a node with one common slope, not a probit
+    3PL node with its own slopes, and not a slope-sharing group whose members
+    are all probit and include a probit 2PL (a binary GRM with slopes counts as
+    one); those combinations pass `priors.set(force=True)` and the constraint
+    checks but fail inside the sampler
   - c: guessing (3PL)
   - θ variance
   - β, κ, γ: covariate coefficients
@@ -435,7 +466,11 @@ else, so a form answer can never run a different model than it says.
 ### Q3.2: Prior for each selected parameter
 
 - **Description:** A distribution in the variance slot means "estimate this
-  variance with that prior".
+  variance with that prior". When both a and its variance are changed they
+  share one scope question (a's), and the slope family is TruncNormal (a
+  LogNormal with an estimated variance is not supported at probit nodes).
+  "All nodes" is offered for the a variance only when every node with slopes
+  can take it.
 - **Type:** scope (all nodes, or one node r) + family + hyperparameters
 - **Options:**
 
@@ -472,8 +507,10 @@ else, so a form answer can never run a different model than it says.
 
 - **Type:** multi
 - **Options:** θ (latent dimensions) · b (binary nodes) · a (nodes with per-item
-  slopes, GRM with slopes included)
-- **Default:** required
+  slopes, GRM with slopes included); b and a are offered only when at least two
+  eligible nodes belong to different sharing groups, since a block takes one
+  node per sharing group
+- **Default:** θ when D ≥ 2 (the package default), otherwise required
 - **Asked when:** Q3.3 = yes
 - **Maps to:** which correlation keys receive a block and a prior
 
@@ -506,10 +543,14 @@ else, so a form answer can never run a different model than it says.
   | `NormalPrior(mean, variance, lower=-1, upper=1)` | 2 only | MH (Fisher-z) |
   | `BetaPrior(alpha, beta, lower=-1, upper=1)` | 2 only | MH (Fisher-z) |
 
-- **Default:** θ `LKJPrior(eta=1)`; b and a `FixedCorrelation(rho=0)`
+- **Default:** `LKJPrior(eta=1)` for every selected family. (Selecting b or a
+  means its correlation is estimated; a declared `b_corr` or `a_corr` block
+  without a prior stays at 0 with no chain column and no warning, so the form
+  always writes the prior.)
 - **Asked when:** that family was selected at Q3.3a
 - **Note:** one prior per family (it applies to all its blocks); for θ the
-  two-member priors require D = 2
+  two-member priors require D = 2; the form offers a scalar fixed correlation
+  (a G×G matrix is written in code)
 - **Maps to:** `priors.set("theta.correlation" | "b.correlation" | "a.correlation", PriorSpec)`
 
 ------------------------------------------------------------------------
@@ -667,7 +708,7 @@ conveniences.
 - **Type:** bool (confirm / go back)
 - **Default:** required
 - **Asked when:** always
-- **Maps to:** `irtree_fit(...)` when confirmed
+- **Maps to:** the compiled program (its `model.fit(...)` runs when the user chooses)
 
 ### Q6.2: Outputs after the run (optional)
 
@@ -688,34 +729,71 @@ conveniences.
 
 ## The compiled program
 
-A complete form compiles to one program, in this order (shown for a custom
-two-node tree with person covariates):
+A complete form compiles to one program, one block per section, written with
+the `IRTree` model object; each line is tagged with the questions it comes
+from. The objects the wizard returns are built by running this program, so the
+reviewed code and the objects cannot differ. Example (a custom two-node tree
+with a centered person covariate and one changed prior), as produced by
+`Form.code()`:
 
 ```python
 import irtree
-from irtree import Constraints, NormalPrior
+from irtree import IRTree, node, NormalPrior
 
-spec = irtree.IRTreeSpec(mapping=[[0, float("nan")], [1, 0], [1, 1]],      # Q0.3d
-                         node_names=("engagement", "accuracy"))            # Q0.4a
-data = irtree.load_data("responses.csv", spec=spec, person_id="id",       # Q1.2
-                        person_covariates="persons.csv",                    # Q1.3
-                        categories_start=1, missing_codes=(99,))            # Q1.2, Q1.5
-nodes = [irtree.make_node("rasch", person_covariates=["escs"]),            # Q2.1, Q2.3a
-         irtree.make_node("2pl")]
-constraints = None                                                          # Section 4
-priors = irtree.build_default_priors(spec, nodes)                           # Q3.0
-priors.set("b", NormalPrior(mean=1.0, variance=1.0), node=1)                # Q3.2
-fit = irtree.irtree_fit(data, spec, nodes, priors=priors, constraints=constraints,
-                        n_iter=2000, n_chains=4, seed=42)                   # Section 5
-fit.summary()                                                               # Q6.2
+# Section 0: the tree
+tree = irtree.IRTreeSpec(  # Q0.3a-Q0.4a: custom tree
+    mapping=[[0, None], [1, 0], [1, 1]],
+    node_names=("engagement", "accuracy"),
+    category_names=("no", "perhaps", "yes"),
+)
+model = IRTree(tree=tree)
+
+# Section 1: the data
+model.data(
+    "responses.csv",
+    categories_start=1,  # Q1.2
+    person_id="id",
+    person_covariates="persons.csv",  # Q1.3
+    center={"X": True},  # Q1.7
+)
+
+# Section 2: node models
+model.nodes([
+    node("rasch", person_cov=["escs"]),  # Q2.1-Q2.3a: node 1 (engagement)
+    node("2pl"),  # Q2.1-Q2.3a: node 2 (accuracy)
+])
+
+# Section 3: priors and correlations
+model.prior("b", NormalPrior(mean=1.0, variance=1.0), node=1)  # Q3.2
+
+# Section 5: run
+fit = model.fit(iters=2000, chains=4, seed=42)  # Q5.1-Q5.7
+
+# Section 6: outputs
+fit.summary()  # Q6.2
 ```
+
+Only answers that differ from the package defaults produce lines (except the
+tree, the data and `categories_start`, which are always written). The same
+model in the functional API is `load_data(...)`, `make_node(...)`,
+`build_default_priors(...)` and `priors.set(...)`, `Constraints(...)`, and
+`irtree_fit(...)`; `tests/test_model_builder.py` checks that both give
+identical draws.
 
 ## Testing the "100%" guarantee
 
-The finite-choice part of the form can be enumerated. The intended check is: for
-every reachable path (or a large random sample of them), compile the answers
-and require that every validation passes and that the generated code matches
-the objects built directly. A machine-readable version of this document (the
-questions as data, the reachability rules as expressions, one `compile(answers)`
-function) makes that check automatic and keeps this document generated from the
-same source.
+A complete form must either be refused at review, with a message that names the
+question to change, or run. `tests/_questionnaire_paths.py` walks the
+questionnaire with random valid answers (custom and built-in trees, both
+starting codes, covariates in separate tables or one long table, centering,
+mixed nodes, sharing, changed priors, correlation blocks), generates data that
+fits the tree, confirms the review, and fits the compiled program with a short
+run. `tests/test_questionnaire.py` runs 12 paths on every commit;
+`tests/test_questionnaire_paths.py` (slow) runs 588 more. All of them fit.
+
+Three combinations that the package's own checks accept but its sampler rejects
+were found this way, and the form no longer offers them (see Q3.1 and Q3.2):
+an estimated slope variance at a probit 3PL node with its own slopes, in a
+slope-sharing group of probit nodes that includes a probit 2PL (or a binary GRM
+with slopes, which is the same model), and with a LogNormal slope prior at a
+probit node.

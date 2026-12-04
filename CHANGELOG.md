@@ -7,6 +7,18 @@ All notable changes to `irtree` are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `irtree.questionnaire`: the specification questionnaire as code, the shared
+  core of every interface. `Form` holds the answers and derives which
+  questions are asked (in the documented order), their options and defaults,
+  the checks (`problems()`: the package's own validation plus the
+  questionnaire's rules), the compiled `IRTree` program (`code()`) and the
+  model built by running it (`build()`); answers that no longer apply are
+  cleared, and forms save to and resume from JSON.
+- `irtree.wizard()`: the questionnaire as text prompts (notebook, VS Code,
+  terminal) with back, help, resume and a review step; returns the model, its
+  program and `fit()`.
+- Tests: 12 random complete forms per commit and 588 in the slow suite must
+  each be refused at review or fit.
 - `IRTree` model object and `node()` helper (`irtree.model`): one object holds
   the tree, data, node models, priors, sharing and correlation blocks, with one
   chainable method per part (`.tree`, `.data`, `.nodes`, `.prior`/`.priors`,

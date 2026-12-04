@@ -104,6 +104,22 @@ fit = m.fit(chains=4, iters=3000, seed=42)
 `categories_start` has no default anywhere: say whether the categories are
 coded from 1 or from 0.
 
+### Guided specification
+
+`irtree.wizard()` asks the questions of the specification questionnaire
+([docs/questionnaire.md](docs/questionnaire.md)) in a notebook, VS Code or a
+terminal, offers only the choices that apply, checks the answers with the
+package's own validation, and writes the program above for you.
+
+```python
+result = irtree.wizard(tables={"responses": responses_df})   # or answer with file paths
+print(result.code)        # the program, one block per section
+fit = result.fit()        # run it
+```
+
+Type `?` at any question for an explanation, `back` to change the previous
+answer, and `exit` to stop; calling `irtree.wizard()` again resumes.
+
 ---
 
 ## What's in the box
