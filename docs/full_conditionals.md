@@ -32,7 +32,7 @@ Derivations of the full conditional distributions used by the Gibbs and MH updat
 - $T_{r}[p, i] = 1$ if node $r$ is on the path to $Y_{pi}$, else $0$.
 - $\theta_{pr}$ is the trait of person $p$ at node $r$ (the trait of node $r$'s dimension).
 - $b_{ir}$ is the difficulty of item $i$ at node $r$; $\tau_{i,k}$ are GRM thresholds.
-- $a_{ir}$, $c_{ir}$ are discrimination and guessing parameters where present ($a_{ir}=1$ at Rasch and GRM nodes).
+- $a_{ir}$, $c_{ir}$ are discrimination and guessing parameters where present ($a_{ir}=1$ at Rasch nodes and at GRM nodes without discriminations).
 - $\text{offset}_{pir} = X_p^\top\beta + Q_i^\top\kappa + W_{pi}^\top\gamma$ is the covariate part of the linear predictor (zero without covariates).
 - $\sigma^{2}_{r}$ is the variance of the person-trait prior at node $r$.
 - $\mu_b$, $\tau^{2}$ are the mean and variance of the item-difficulty prior ($\mu_b = 0$ by default).
@@ -400,7 +400,13 @@ Thresholds are drawn in order $k = 0, \ldots, M-2$ within each item (Gibbs withi
 
 **Why this alone mixes badly, and what runs before it.** With many respondents the interval $(L_k, U_k)$ is very narrow, so each exact draw barely moves $\tau_{i,k}$ (Cowles, 1996). Each iteration therefore first runs a Cowles step on all thresholds of the item with $Z$ integrated out (§5.1), redraws $Z$, and only then makes the exact draw above. Shared thresholds are pooled over every member node, both in the Cowles step and in the bounds.
 
-Implemented in `gibbs_samplers.gibbs_thresholds_grm()`. Prior parameters are resolved from `priors.resolve("b.poly", r)` at the call site.
+**With discriminations.** In Samejima's two-parameter GRM, $\Psi_k = \Phi(a_i(\theta_{pr} + \text{offset}_{pir} - \tau_{i,k}))$, so
+
+$$Z_{pir} \sim \mathcal{N}\big(a_i(\theta_{pr} + \text{offset}_{pir}),\, 1\big), \qquad Y^{*}_{pir} = m \iff a_i\tau_{i,m-1} < Z_{pir} \le a_i\tau_{i,m}.$$
+
+Since $a_i > 0$, $a_i\tau_{i,k} < Z_{pir} \iff \tau_{i,k} < Z_{pir}/a_i$: the draw above holds with $Z/a_i$ in place of $Z$ in $L_k$ and $U_k$. The discrimination now appears in both factors of the joint density, the Normal density of $Z$ (through the mean) and the indicators (through the cut points), so given $Z$ every latent response confines $a_i$ as it confines the thresholds. Its exact conditional given $Z$ is a truncated Normal on an interval that shrinks like the gap $(L_k, U_k)$, and it would crawl for the same reason. Each iteration therefore moves $a_i$ as well as $\tau_i$ with $Z$ integrated out (§5.1), then redraws $Z$ and makes the exact threshold draw with $Z/a_i$. θ, the coefficients and missing covariates keep their exact updates from the latent regression $Z = a(\theta + \text{offset}) + \varepsilon$ (§1.5). This path is used when $a_i$ and $\tau_i$ belong to the node alone; a node whose discriminations are shared or correlated across nodes, whose thresholds are shared, or that mixes binary and polytomous items is updated by MH against its likelihood.
+
+Implemented in `gibbs_samplers.gibbs_thresholds_grm()` (argument `a`). Prior parameters are resolved from `priors.resolve("b.poly", r)` at the call site.
 
 ## 2.11 Covariate regression coefficients ($\beta$, $\kappa$, $\gamma$) and missing covariates
 
@@ -935,13 +941,15 @@ $$\log\pi(u) = \sum_{r}\sum_{p}\log\Pr(Y^*_{pir} \mid \tau(u), \mu) - \frac{1}{2
 
 the last term being the Jacobian $\prod_k(\tau_{i,k} - \tau_{i,k-1})$. Then redraw $Z$ given the new thresholds and make the exact draw of §2.10. The pair (Cowles step, $Z$ redraw) is a joint update of $(\tau_i, Z_{\cdot i})$, so it is not confined to the gap.
 
+**With discriminations** (§2.10), the category probabilities are $\Phi(a_i(\mu_{pi} - \tau_{i,m-1})) - \Phi(a_i(\mu_{pi} - \tau_{i,m}))$, and $a_i$ is moved with $Z$ integrated out as well: after the threshold proposal, a symmetric random walk on $\log a_i$ (one per item, or one shared value under a common discrimination) targets the same marginal likelihood times the $a$ prior, plus the log-scale Jacobian (`_mh_logit_discrimination`, which only evaluates the node's `log_prob`). $Z$ is then redrawn given both, so (Cowles step, $a$ step, $Z$ redraw) is a joint update of $(\tau_i, a_i, Z_{\cdot i})$. Each MH step leaves the $Z$-marginal posterior of $(\tau_i, a_i)$ invariant, and the redraw of $Z$ from its conditional completes the move on the augmented space; no block that conditions on $Z$ runs between them.
+
 Items are conditionally independent, so all are proposed together and accepted one by one. Per-coordinate proposal scales are fixed from the data alone (cumulative category proportions and a delta-method SD, `_threshold_proposal_scale`), which keeps the proposal symmetric; one step size per group is tuned during warm-up. Implemented in `mcmc_sampler._mh_ordered_thresholds()`.
 
 ### 5.2 Location move along the θ/b ridge
 
 **The problem.** Shifting $\theta_{pd}$ for every person and $b_{ir}$ (and every threshold) for every item on dimension $d$ by one constant $c$ leaves every likelihood term unchanged: $\theta - b$, $Z - \tau$ and $Z - \theta$ are invariant, and binary $Z \sim a(\theta - b)$ is untouched. Only the priors depend on $c$. Alternating θ and $b$ draws can cross this direction only in small steps when the data are informative.
 
-**The move** (Liu and Sabatti, 2000, a Gibbs step on a translation group). Draw $c$ from its exact conditional and apply the shift to θ on $d$, every $b$ of the b-groups on $d$, and the GRM latent responses. The log conditional of $c$ is the sum of the prior terms:
+**The move** (Liu and Sabatti, 2000, a Gibbs step on a translation group). Draw $c$ from its exact conditional and apply the shift to θ on $d$, every $b$ of the b-groups on $d$, and the GRM latent responses (by $a_i c$ at a GRM node with discriminations, where both the mean $a_i(\theta + \text{offset})$ and the cut points $a_i\tau$ move by $a_i c$). The log conditional of $c$ is the sum of the prior terms:
 
 $$\log p(c) = -\frac{\Lambda_{dd}}{2}\sum_p(\theta_{pd} + c - m_{pd})^2 - \sum_{g}\frac{1}{2\tau_g^2}\sum_i(b_{ig} + c - \mu_{b,g})^2 + \text{const},$$
 
@@ -959,7 +967,7 @@ It is applied to a dimension when every member of each b-group used on it is on 
 
 $$\eta = b - Q\kappa; \qquad \kappa \sim p(\kappa \mid \eta); \qquad b = \eta + Q\kappa$$
 
-is an exact Gibbs step in the centred parameterization, and it leaves every likelihood term (and every cached logit likelihood) unchanged. $p(\kappa \mid \eta)$ is a Bayesian linear regression, $\mu_b - \eta_i = Q_i^\top\kappa + e_i$ with $e_i \sim \mathcal{N}(0, \tau^2)$, under κ's Normal prior. For β the centred location is $\zeta_{pd} = \theta_{pd} + X_p^\top\beta$, and the regression uses the conditional prior of $\theta_{pd}$ given the other dimensions (precision $\Lambda_{dd}$). Interleaving the non-centred draws (§2.11.1) with this centred one combines the strengths of both: whichever form mixes well for the data at hand dominates. Implemented inline in `run_chain` (`_asis_draw`), after the coefficient draws; skipped for a group when some node sharing $b$ (or θ) does not use the coefficient, or when $b$ is in a b-correlation group or is mixed-format.
+is an exact Gibbs step in the centred parameterization, and it leaves every likelihood term (and every cached logit likelihood) unchanged. $p(\kappa \mid \eta)$ is a Bayesian linear regression, $\mu_b - \eta_i = Q_i^\top\kappa + e_i$ with $e_i \sim \mathcal{N}(0, \tau^2)$, under κ's Normal prior. For β the centred location is $\zeta_{pd} = \theta_{pd} + X_p^\top\beta$, and the regression uses the conditional prior of $\theta_{pd}$ given the other dimensions (precision $\Lambda_{dd}$). Interleaving the non-centred draws (§2.11.1) with this centred one combines the strengths of both: whichever form mixes well for the data at hand dominates. Implemented inline in `run_chain` (`_asis_draw`), after the coefficient draws; skipped for a group when some node sharing $b$ (or θ) does not use the coefficient, or when $b$ is in a b-correlation group or is mixed-format. At an augmented GRM node $Q_i^\top\kappa$ sits in the mean of $Z$ and the thresholds in its cut points, and the κ move shifts both by $\delta_i = Q_i^\top(\kappa' - \kappa)$; the latent responses of item $i$ are shifted by $a_i\delta_i$ ($\delta_i$ without discriminations) so that they keep matching their outcomes and the latent regression. Without that shift a later block conditioning on $Z$ in the same iteration (the missing covariates) would see latent responses that no longer belong to the current parameters.
 
 ## 6. Summary table
 
@@ -979,6 +987,7 @@ Defaults are marked (default). "Gibbs" means an exact draw from the full conditi
 | $a_{r}$, one slope per node (`common_discrimination`) | same | Truncated Normal, pooled over all cells | Gibbs | 3.1a |
 | $a_{ir}$, probit, LogNormal prior | LogNormal$(\mu_a, \sigma_a^2)$ | none | MH on $\log a$ | 3.1 |
 | $a_{ir}$, logit/GPCM | either | none | MH on $\log a$ per item | 3.4 |
+| $a_{ir}$, probit GRM with discriminations (polytomous, own $a$ and thresholds) | either | given $Z$ confined by the cut points $a\tau$; moved with $Z$ integrated out | MH on $\log a$ per item, then $Z$ redrawn | 2.10, 5.1 |
 | $a$-group variance, uncorrelated (`force=True`) | variance slot of TruncNormal $a$ | none (truncation normalizer) | MH on $\log v$ | 4a |
 | $c_{ir}$, probit 3PL (Béguin–Glas) | Beta(5, 17) (default) | Beta | Gibbs | 3.2 |
 | $c_{ir}$, logit 3PL | same | none | MH on logit $c$ | 3.4 |

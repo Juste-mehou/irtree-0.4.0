@@ -32,8 +32,33 @@ All notable changes to `irtree` are documented here. The format follows
 - `DiagnosticReport.posterior_df` (never filled) and `diagnostic_df` are
   removed; `to_dataframe()` returns the `params` table as a plain DataFrame
   (it returned a Styler in notebooks); colours come from `styled()`.
+- A polytomous probit `GRMNode(discrimination=True)` is now augmented
+  instead of updated entirely by Metropolis-Hastings. Its cut points are
+  a_i τ_ik, so given Z the discrimination and the thresholds pin each
+  other; each iteration therefore moves τ_i (Cowles step) and a_i (random
+  walk on log a) with Z integrated out, then redraws Z from
+  N(a_i(θ + offset), 1) truncated to (a_i τ_m, a_i τ_{m+1}] and the
+  thresholds exactly given Z / a_i. θ, the covariate coefficients and
+  missing covariate values keep their exact updates, and the location move
+  shifts the node's latent responses by a_i c. On simulated data the
+  posteriors match the former MH path within Monte-Carlo error, with about
+  2.6 times the effective sample size for θ in less time. A node whose
+  discriminations are shared or correlated across nodes, whose thresholds
+  are shared, or that mixes binary and polytomous items keeps the MH path
+  (run-local routing; the caller's node objects are not changed).
 
 ### Fixed
+- `sample_Z_grm`: a latent response whose interval lies more than about
+  7.6 standard deviations from its mean was drawn outside the interval
+  (the linear-space inverse CDF underflows and was clipped). Such cells are
+  now redrawn with the log-space `truncnorm_draw`; every other cell keeps
+  the same random stream.
+- The interweaving move for item covariates (ASIS, κ given b − Qκ) shifted
+  the thresholds of a GRM node without shifting its latent responses, so
+  until Z was redrawn in the next iteration the latent responses no longer
+  matched their outcomes; the missing-covariate update in between used
+  them. Z is now shifted with the thresholds (by a_i δ_i with
+  discriminations), which makes the move exact on the augmented space.
 - Multi-chain fits in evidence-mode warm-up (the default) whose chains froze
   at different iterations kept different numbers of draws, and the
   convergence report refused them ("All chains must have the same number of
