@@ -57,7 +57,8 @@ Node indices in ``.share`` / ``.correlate`` and in ``.prior(..., node=r)`` are
 
 from __future__ import annotations
 
-from typing import Any, Sequence
+from collections.abc import Sequence
+from typing import Any
 
 from irtree.constraints import Constraints
 from irtree.data_prep import PreparedData
@@ -149,7 +150,7 @@ class IRTree:
             self.nodes(nodes)
 
     # -- Tree -------------------------------------------------------------
-    def tree(self, spec: IRTreeSpec) -> "IRTree":
+    def tree(self, spec: IRTreeSpec) -> IRTree:
         """Set the tree specification (an :class:`IRTreeSpec`).
 
         Replacing the tree discards data already attached, because the data
@@ -165,7 +166,7 @@ class IRTree:
         return self
 
     # -- Data -------------------------------------------------------------
-    def data(self, responses, *, categories_start: int | None = None, **load_kwargs) -> "IRTree":
+    def data(self, responses, *, categories_start: int | None = None, **load_kwargs) -> IRTree:
         """Attach the responses and covariate tables through :func:`load_data`.
 
         Takes the same arguments as :func:`irtree.load_data` except ``spec``,
@@ -200,7 +201,7 @@ class IRTree:
         else:
             if "spec" in load_kwargs:
                 raise TypeError("spec comes from .tree(...); do not pass it to .data(...).")
-            from irtree.ingest import load_data   # lazy: keeps pandas out of `import irtree`
+            from irtree.ingest import load_data  # lazy: keeps pandas out of `import irtree`
             prepared = load_data(
                 responses, spec=self.spec, categories_start=categories_start, **load_kwargs
             )
@@ -215,7 +216,7 @@ class IRTree:
         return self
 
     # -- Nodes ------------------------------------------------------------
-    def nodes(self, node_list: Sequence[NodeModel]) -> "IRTree":
+    def nodes(self, node_list: Sequence[NodeModel]) -> IRTree:
         """Set the node models (one per tree node, in node order)."""
         node_list = list(node_list)
         for i, nd in enumerate(node_list):
@@ -230,7 +231,7 @@ class IRTree:
         return self
 
     # -- Priors -----------------------------------------------------------
-    def prior(self, param: str, prior_spec, node: int | None = None, force: bool = False) -> "IRTree":
+    def prior(self, param: str, prior_spec, node: int | None = None, force: bool = False) -> IRTree:
         """Override one prior (chainable). Thin wrapper over ``Priors.set``.
 
         ``param`` is a parameter role (``"b"``, ``"a"``, ``"theta.correlation"``,
@@ -249,7 +250,7 @@ class IRTree:
         self._pending_priors.append((param, prior_spec, node, force))
         return self
 
-    def priors(self, priors_obj: Priors) -> "IRTree":
+    def priors(self, priors_obj: Priors) -> IRTree:
         """Inject a fully built :class:`Priors` object (escape hatch).
 
         Mutually exclusive with :meth:`prior`.
@@ -264,7 +265,7 @@ class IRTree:
         return self
 
     # -- Constraints ------------------------------------------------------
-    def share(self, *, b=None, a=None, c=None, gamma=None) -> "IRTree":
+    def share(self, *, b=None, a=None, c=None, gamma=None) -> IRTree:
         """Declare parameter sharing across nodes (chainable).
 
         Each argument is one group of 1-based node indices, e.g.
@@ -274,7 +275,7 @@ class IRTree:
         self._add_constraint_groups(self._share, {"b": b, "a": a, "c": c, "gamma": gamma})
         return self
 
-    def correlate(self, *, theta=None, b=None, a=None) -> "IRTree":
+    def correlate(self, *, theta=None, b=None, a=None) -> IRTree:
         """Declare a correlation block (chainable).
 
         ``theta`` is a block of 1-based latent-dimension indices; ``b`` / ``a``
@@ -285,7 +286,7 @@ class IRTree:
         self._add_constraint_groups(self._corr, {"theta": theta, "b": b, "a": a}, theta_ok=True)
         return self
 
-    def constraints(self, constraints_obj: Constraints) -> "IRTree":
+    def constraints(self, constraints_obj: Constraints) -> IRTree:
         """Inject a fully built :class:`Constraints` object (escape hatch).
 
         Mutually exclusive with :meth:`share` / :meth:`correlate`.
@@ -390,7 +391,7 @@ class IRTree:
         )
 
     # -- Validation -------------------------------------------------------
-    def validate(self) -> "IRTree":
+    def validate(self) -> IRTree:
         """Run every cross-check; raise on the first problem. Returns self."""
         if self.spec is None:
             raise RuntimeError("no tree set: call .tree(...).")
