@@ -519,6 +519,12 @@ cannot be set per node.
     conditional prior from Σ_a, plus the member nodes' latent terms,
     truncated to a > 0; no rejection step). Logit groups: per-item MH on
     log a with that prior.
+-   **An estimated slope variance** (a `PriorSpec` in the a prior's
+    variance slot, `force=True`) is read at its current value by every slope
+    update: per-node Gibbs at probit 2PL/3PL nodes, the pooled draw of a
+    shared group, and the MH prior under a LogNormal. Its own MH update
+    scores the slopes under the prior's family: Normal on a for a truncated
+    Normal (with the truncation constant), Normal on log a for a LogNormal.
 -   **Group variances under LKJ/fixed a.correlation:** estimated with a
     Half-Normal(0, 0.5) prior on the SD when the slopes use the package
     default prior (fixed at 0.5 they would push ρ toward ±1). The ρ update
@@ -780,7 +786,9 @@ declared identically on every node that shares it.
 **`common_discrimination=True`** gives a node one slope shared by all its
 items: exact pooled Gibbs at probit 2PL/3PL nodes (one MH proposal under a
 LogNormal prior), one MH proposal at logit/GPCM nodes. Rejected inside an
-`a_shared` or `a_corr` group or with an estimated slope variance.
+`a_shared` or `a_corr` group or with an estimated slope variance, and on a
+node without slopes (Rasch, PCM, GPCM with `discrimination=False`, GRM
+without `discrimination=True`), where it would have no effect.
 
 **Custom nodes.** Subclass `CustomNode`, implement `log_prob` (using
 `offset` if the node has covariates), set `has_discrimination` /
@@ -968,7 +976,7 @@ InverseWishartPrior(scale=None, df=None); InverseWishartPrior.vague(G)
 | β, κ, γ | Normal(0, τ²_g), τ²_g ~ InvGamma(1, 1) per group | Gibbs (MH with a logit member) |
 | X/Q/W missing | Normal(0, 1) per feature | Gibbs (MH where a logit node uses it) |
 | θ correlation | `LKJPrior(eta=1)` over all D dimensions (D ≥ 2) | MH (Fisher-z, vine for D > 2) |
-| b, a correlations | `FixedCorrelation(rho=0.0)` (independent) | — |
+| b, a correlations | `FixedCorrelation(rho=0.0)` (independent); a declared `b_corr` / `a_corr` block without a correlation prior gets `LKJPrior(eta=1)` | — / MH |
 
 ### Validation at `set()` time
 

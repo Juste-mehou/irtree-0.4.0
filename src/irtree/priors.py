@@ -739,6 +739,10 @@ class Priors:
     #: build_default_priors (theta variance fixed at 1 where slopes are free).
     #: Any user set() for the same parameter replaces them.
     _auto_node_level: set                           = field(default_factory=set, repr=False)
+    #: Correlation keys ("b.correlation", ...) the user set with set().  A
+    #: declared b or a correlation block without one is estimated with LKJ(1)
+    #: (mcmc_sampler._effective_priors); a user prior is always kept.
+    _user_corr: set                                 = field(default_factory=set, repr=False)
 
     # ------------------------------------------------------------------
     # Primary constructor
@@ -954,6 +958,7 @@ class Priors:
             G = self._n_latent_dims if param == "theta.correlation" else None
             self._validate_corr_prior(param, prior_spec, G=G)
             self.type_level[param] = prior_spec
+            self._user_corr.add(param)
             return
 
         # ---- support-domain check (all non-correlation keys) ------------
