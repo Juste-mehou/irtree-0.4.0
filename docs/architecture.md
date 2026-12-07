@@ -519,6 +519,12 @@ cannot be set per node.
     conditional prior from Σ_a, plus the member nodes' latent terms,
     truncated to a > 0; no rejection step). Logit groups: per-item MH on
     log a with that prior.
+-   **An estimated slope variance** (a `PriorSpec` in the a prior's
+    variance slot, `force=True`) is read at its current value by every slope
+    update: per-node Gibbs at probit 2PL/3PL nodes, the pooled draw of a
+    shared group, and the MH prior under a LogNormal. Its own MH update
+    scores the slopes under the prior's family: Normal on a for a truncated
+    Normal (with the truncation constant), Normal on log a for a LogNormal.
 -   **Group variances under LKJ/fixed a.correlation:** estimated with a
     Half-Normal(0, 0.5) prior on the SD when the slopes use the package
     default prior (fixed at 0.5 they would push ρ toward ±1). The ρ update
@@ -546,7 +552,7 @@ in either convention.
 |----|----|----|
 | **Node and dimension indices** | User input is 1-based ("node 1", `node_to_latent=(1, 2, 2)`, `Constraints(b_shared=[[1, 3]])`, `priors.set(..., node=1)`); display is 1-based | 0-based |
 | **Pseudo-response values in the mapping** | `IRTreeSpec(mapping, values_start=0 or 1)` | 0-based after shift |
-| **Observed categories in the data** | `expand_data(Y, spec, categories_start=0 or 1)`; `irtree_fit(..., categories_start=1)` when passing a raw matrix | 0-based after shift |
+| **Observed categories in the data** | `expand_data(Y, spec, categories_start=0 or 1)` (required, no default); `irtree_fit(..., categories_start=1)` when passing a raw matrix | 0-based after shift |
 
 The `IRTreeSpec` constructor rejects a mapping that mixes conventions across
 nodes and names the nodes that disagree. A consistently 1-based mapping
@@ -690,7 +696,7 @@ PreparedData = NamedTuple(
 
 | Function | Purpose |
 |----|----|
-| `expand_data(Y, spec, categories_start=0, missing_codes=(99,), X=None, Q=None, W=None, ..., X_names=None, Q_names=None, W_names=None, person_ids=None, item_ids=None)` | Returns `PreparedData`; validates Y and covariate shapes; detects missing responses and missing covariate entries |
+| `expand_data(Y, spec, categories_start, missing_codes=(99,), X=None, Q=None, W=None, ..., X_names=None, Q_names=None, W_names=None, person_ids=None, item_ids=None)` | Returns `PreparedData`; validates Y and covariate shapes; detects missing responses and missing covariate entries |
 | `summarize_prepared(data, spec)` | Relevance rates per node, missingness, covariate dimensions |
 | `center_covariates(M, columns=None, names=None, missing_codes=(99,), scale=False)` | Centers (with `scale=True`, standardizes) the columns of X [P, K], Q [I, K] or W [P, I, K] over their observed entries; constant columns (an intercept) and missing entries are left as they are; returns `CenteredCovariates(values, means, scales, transformed)`. For arrays passed straight to `expand_data` |
 | `scale_covariates(M, columns=None, names=None, missing_codes=(99,))` | Divides the selected columns by their standard deviation without centering them (for covariates already centered); same rules and return type |
@@ -720,7 +726,7 @@ default.
 
 ## 9.2a ingest.py — Loading Data Frames
 
-`load_data(responses, *, spec, person_id, item_id, response_col,
+`load_data(responses, *, spec, categories_start, person_id, item_id, response_col,
 responses_layout="auto", person_covariates=None, item_covariates=None,
 cell_covariates=None, roles=None, formulas=None, center=False, scale=False,
 ...)` reads long or wide
@@ -780,7 +786,9 @@ declared identically on every node that shares it.
 **`common_discrimination=True`** gives a node one slope shared by all its
 items: exact pooled Gibbs at probit 2PL/3PL nodes (one MH proposal under a
 LogNormal prior), one MH proposal at logit/GPCM nodes. Rejected inside an
-`a_shared` or `a_corr` group or with an estimated slope variance.
+`a_shared` or `a_corr` group or with an estimated slope variance, and on a
+node without slopes (Rasch, PCM, GPCM with `discrimination=False`, GRM
+without `discrimination=True`), where it would have no effect.
 
 **Custom nodes.** Subclass `CustomNode`, implement `log_prob` (using
 `offset` if the node has covariates), set `has_discrimination` /
@@ -968,7 +976,7 @@ InverseWishartPrior(scale=None, df=None); InverseWishartPrior.vague(G)
 | β, κ, γ | Normal(0, τ²_g), τ²_g ~ InvGamma(1, 1) per group | Gibbs (MH with a logit member) |
 | X/Q/W missing | Normal(0, 1) per feature | Gibbs (MH where a logit node uses it) |
 | θ correlation | `LKJPrior(eta=1)` over all D dimensions (D ≥ 2) | MH (Fisher-z, vine for D > 2) |
-| b, a correlations | `FixedCorrelation(rho=0.0)` (independent) | — |
+| b, a correlations | `FixedCorrelation(rho=0.0)` (independent); a declared `b_corr` / `a_corr` block without a correlation prior gets `LKJPrior(eta=1)` | — / MH |
 
 ### Validation at `set()` time
 
@@ -1393,7 +1401,7 @@ fit = irtree.irtree_fit(
     warm_start=True,
     chain_dtype="float32",
     thin_by=1,
-    categories_start=0,         # only for a raw matrix (as in expand_data)
+    categories_start=None,      # required for a raw matrix (0 or 1, as in expand_data); unused for PreparedData
     max_workers=None,           # min(n_chains, cpu_count)
     constraints=None,
     X=None, Q=None, W=None,     # only for a raw matrix; otherwise inside PreparedData

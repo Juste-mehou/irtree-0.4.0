@@ -7,6 +7,26 @@ All notable changes to `irtree` are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `irtree.questionnaire`: the specification questionnaire as code, the shared
+  core of every interface. `Form` holds the answers and derives which
+  questions are asked (in the documented order), their options and defaults,
+  the checks (`problems()`: the package's own validation plus the
+  questionnaire's rules), the compiled `IRTree` program (`code()`) and the
+  model built by running it (`build()`); answers that no longer apply are
+  cleared, and forms save to and resume from JSON.
+- `irtree.wizard()`: the questionnaire as text prompts (notebook, VS Code,
+  terminal) with back, help, resume and a review step; returns the model, its
+  program and `fit()`.
+- Tests: 12 random complete forms per commit and 588 in the slow suite must
+  each be refused at review or fit.
+- `IRTree` model object and `node()` helper (`irtree.model`): one object holds
+  the tree, data, node models, priors, sharing and correlation blocks, with one
+  chainable method per part (`.tree`, `.data`, `.nodes`, `.prior`/`.priors`,
+  `.share`/`.correlate`/`.constraints`, `.fit`, `.build`). `.data()` takes the
+  arguments of `load_data` (tables joined by id; `categories_start` required)
+  or an already expanded `PreparedData`; nodes reference covariates by column
+  name, checked as soon as the data arrive. `.fit()` passes everything to
+  `irtree_fit` and gives the same draws as the hand-assembled calls (tested).
 - `center_covariates(M, columns=None, names=None, missing_codes=(99,), scale=False)`:
   centers (optionally standardizes) X, Q or W arrays over their observed
   entries before `expand_data`; constant columns such as an intercept and
@@ -29,6 +49,14 @@ All notable changes to `irtree` are documented here. The format follows
   NumPy array [chains, draws, parameters].
 
 ### Changed
+- **Breaking: `categories_start` has no default** in `expand_data`,
+  `load_data` and `irtree_fit` (when it receives a raw matrix); a call without
+  it raises a `TypeError` that explains the choice (1 for codes 1..K, 0 for
+  0..K-1). The range check catches most wrong values, but when the lowest or
+  highest category does not occur in the data both values are accepted and
+  every response is read one category off, so the value must be stated.
+  `load_data` checks it before reading any file. Calls that relied on the old
+  default of 0 now pass `categories_start=0`.
 - `DiagnosticReport.posterior_df` (never filled) and `diagnostic_df` are
   removed; `to_dataframe()` returns the `params` table as a plain DataFrame
   (it returned a Styler in notebooks); colours come from `styled()`.
@@ -48,6 +76,28 @@ All notable changes to `irtree` are documented here. The format follows
   (run-local routing; the caller's node objects are not changed).
 
 ### Fixed
+- **Estimated slope variance.** A hierarchical variance in the a prior
+  (`TruncNormalPrior(..., variance=InvGammaPrior())` or `HalfNormalPrior`,
+  set with `force=True`) was read as a number by three slope updates, which
+  then failed with a `TypeError`: the Gibbs draw at a probit 3PL node with its
+  own slopes, the pooled Gibbs draw of a slope-sharing group of probit nodes
+  that includes a probit 2PL (a binary GRM with slopes is one), and the MH
+  prior under a `LogNormalPrior` at probit 2PL/3PL nodes. All three now use
+  the current estimated variance.
+- **LogNormal slopes with an estimated variance gave a wrong posterior** at
+  every node where they ran (logit 2PL/3PL, GPCM, GRM with slopes): the
+  variance update scored the slopes with a Normal density on a instead of on
+  log a, so the variance went to about E[a^2]. On simulated logit data with
+  Var(log a) = 0.24 the posterior mean was 1.76 (95% interval 0.99-3.27); it
+  is now 0.34 (0.19-0.56). New `_log_slope_density` dispatches on the family.
+- **A declared `b_corr` or `a_corr` block without a correlation prior stayed
+  at 0** (the default `FixedCorrelation(rho=0)`), with no chain column and no
+  warning. It is now estimated with `LKJPrior(eta=1)`, as declared trait
+  blocks are; a correlation prior set with `priors.set(...)`, including an
+  explicit `FixedCorrelation`, is kept.
+- **`common_discrimination=True` on a node without slopes** (Rasch, PCM,
+  GPCM with `discrimination=False`, GRM without `discrimination=True`) was
+  accepted and ignored, keeping a = 1; it now raises a `ValueError`.
 - `sample_Z_grm`: a latent response whose interval lies more than about
   7.6 standard deviations from its mean was drawn outside the interval
   (the linear-space inverse CDF underflows and was clipped). Such cells are

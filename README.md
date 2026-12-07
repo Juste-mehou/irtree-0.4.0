@@ -85,6 +85,41 @@ fit = irtree.irtree_fit(data, spec, nodes, priors=priors, n_iter=3000, n_chains=
 Data with person and item ids can be loaded from data frames or CSV files with
 `irtree.load_data`, which aligns the responses and covariate tables by id.
 
+### The same model as one object
+
+`irtree.IRTree` holds the whole specification (tree, data, nodes, priors,
+sharing, run), with one method per part. It is a thin layer over the
+functions above and gives the same draws.
+
+```python
+m = (irtree.IRTree(tree=irtree.disengagement_tree(binary=True))
+       .data("responses.csv", categories_start=1, person_id="id",     # load_data's arguments
+             person_covariates="persons.csv", center={"X": True})
+       .nodes([irtree.node("rasch", person_cov=["female", "escs"]),   # covariates by column name
+               irtree.node("2pl")])
+       .prior("theta.correlation", irtree.LKJPrior(eta=2.0)))
+fit = m.fit(chains=4, iters=3000, seed=42)
+```
+
+`categories_start` has no default anywhere: say whether the categories are
+coded from 1 or from 0.
+
+### Guided specification
+
+`irtree.wizard()` asks the questions of the specification questionnaire
+([docs/questionnaire.md](docs/questionnaire.md)) in a notebook, VS Code or a
+terminal, offers only the choices that apply, checks the answers with the
+package's own validation, and writes the program above for you.
+
+```python
+result = irtree.wizard(tables={"responses": responses_df})   # or answer with file paths
+print(result.code)        # the program, one block per section
+fit = result.fit()        # run it
+```
+
+Type `?` at any question for an explanation, `back` to change the previous
+answer, and `exit` to stop; calling `irtree.wizard()` again resumes.
+
 ---
 
 ## What's in the box

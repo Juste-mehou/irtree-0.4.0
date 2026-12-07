@@ -268,7 +268,7 @@ class NodeModel(ABC):
     #: disengagement node with a single a^(1).  Probit nodes draw it by exact
     #: Gibbs pooled over every cell (MH under a LogNormal prior); logit / GPCM
     #: nodes by one log-scale MH proposal.  Not allowed in a_shared / a_corr
-    #: groups.  Ignored when has_discrimination is False.
+    #: groups.  Refused (ValueError) on a node without slopes.
     common_discrimination: bool = False
 
     # -- covariate selection (data-free; None = unused, True = every column) -
@@ -314,6 +314,31 @@ class NodeModel(ABC):
         self.pi_covariates     = _normalize_cov(eff_pi)
         if common_discrimination is not _UNSET:
             self.common_discrimination = bool(common_discrimination)
+        if not type(self)._slopes_decided_in_subclass:
+            self._check_common_discrimination()
+
+    #: True for classes whose constructor decides has_discrimination after
+    #: this one runs (GRMNode, GPCMNode); they run the check themselves.
+    #: CustomNode subclasses are left to their authors.
+    _slopes_decided_in_subclass: bool = False
+
+    def _check_common_discrimination(self) -> None:
+        """Refuse common_discrimination=True on a node without slopes.
+
+        It would otherwise be accepted and ignored: a node without slopes has
+        a = 1, so there is no slope to share across its items.
+        """
+        if getattr(self, "common_discrimination", False) and not self.has_discrimination:
+            name = type(self).__name__
+            hint = (" Use discrimination=True for a GRM with one slope per item, "
+                    "then common_discrimination=True to share it." if name == "GRMNode"
+                    else "")
+            raise ValueError(
+                f"common_discrimination=True gives a node one slope shared by its "
+                f"items, but this {name} has no slopes (a = 1), so it would have "
+                f"no effect.{hint} Nodes with slopes: 2PL, 3PL, GPCM, "
+                f"GRMNode(discrimination=True)."
+            )
 
     @property
     def has_person_covariates(self) -> bool:
@@ -778,6 +803,7 @@ class GRMNode(NodeModel):
         #: Cowles path (see ``augmentable``); a binary one stays on the 2PNO
         #: Gibbs path.
         self.has_discrimination = bool(discrimination)
+        self._check_common_discrimination()
         if n_outcomes is None and pseudo_item_outcomes is None:
             raise ValueError(
                 "GRMNode requires either n_outcomes (homogeneous) or "
@@ -1058,6 +1084,7 @@ class GPCMNode(NodeModel):
         )
         if discrimination is not None:
             self.has_discrimination = bool(discrimination)
+        self._check_common_discrimination()
         if n_outcomes is None and pseudo_item_outcomes is None:
             raise ValueError(
                 "GPCMNode requires either n_outcomes (homogeneous) or "
@@ -1390,3 +1417,9 @@ __all__ = [
     "NODE_TYPES",
     "make_node",
 ]
+
+
+# These constructors decide has_discrimination after NodeModel.__init__ runs.
+GRMNode._slopes_decided_in_subclass = True
+GPCMNode._slopes_decided_in_subclass = True
+CustomNode._slopes_decided_in_subclass = True
