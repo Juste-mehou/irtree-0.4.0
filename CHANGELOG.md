@@ -7,6 +7,26 @@ All notable changes to `irtree` are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `irtree.questionnaire`: the specification questionnaire as code, the shared
+  core of every interface. `Form` holds the answers and derives which
+  questions are asked (in the documented order), their options and defaults,
+  the checks (`problems()`: the package's own validation plus the
+  questionnaire's rules), the compiled `IRTree` program (`code()`) and the
+  model built by running it (`build()`); answers that no longer apply are
+  cleared, and forms save to and resume from JSON.
+- `irtree.wizard()`: the questionnaire as text prompts (notebook, VS Code,
+  terminal) with back, help, resume and a review step; returns the model, its
+  program and `fit()`.
+- Tests: 12 random complete forms per commit and 588 in the slow suite must
+  each be refused at review or fit.
+- `IRTree` model object and `node()` helper (`irtree.model`): one object holds
+  the tree, data, node models, priors, sharing and correlation blocks, with one
+  chainable method per part (`.tree`, `.data`, `.nodes`, `.prior`/`.priors`,
+  `.share`/`.correlate`/`.constraints`, `.fit`, `.build`). `.data()` takes the
+  arguments of `load_data` (tables joined by id; `categories_start` required)
+  or an already expanded `PreparedData`; nodes reference covariates by column
+  name, checked as soon as the data arrive. `.fit()` passes everything to
+  `irtree_fit` and gives the same draws as the hand-assembled calls (tested).
 - `center_covariates(M, columns=None, names=None, missing_codes=(99,), scale=False)`:
   centers (optionally standardizes) X, Q or W arrays over their observed
   entries before `expand_data`; constant columns such as an intercept and
@@ -29,6 +49,14 @@ All notable changes to `irtree` are documented here. The format follows
   NumPy array [chains, draws, parameters].
 
 ### Changed
+- **Breaking: `categories_start` has no default** in `expand_data`,
+  `load_data` and `irtree_fit` (when it receives a raw matrix); a call without
+  it raises a `TypeError` that explains the choice (1 for codes 1..K, 0 for
+  0..K-1). The range check catches most wrong values, but when the lowest or
+  highest category does not occur in the data both values are accepted and
+  every response is read one category off, so the value must be stated.
+  `load_data` checks it before reading any file. Calls that relied on the old
+  default of 0 now pass `categories_start=0`.
 - `DiagnosticReport.posterior_df` (never filled) and `diagnostic_df` are
   removed; `to_dataframe()` returns the `params` table as a plain DataFrame
   (it returned a Styler in notebooks); colours come from `styled()`.

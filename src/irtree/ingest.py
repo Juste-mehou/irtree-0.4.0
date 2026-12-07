@@ -548,7 +548,7 @@ def load_data(
     formulas: dict[str, str] | None = None,
     drop_intercept: bool = True,
     # --- passthrough to expand_data ---
-    categories_start: int = 0,
+    categories_start: int | None = None,      # required: 0 or 1
     missing_codes: tuple = (99,),
     covariate_missing_codes: tuple = (99,),
     # --- centering / scaling (see data_prep.center_covariates, scale_covariates) ---
@@ -595,7 +595,10 @@ def load_data(
     drop_intercept : bool
         Drop patsy's automatic intercept from covariate designs (default True;
         the latent mean and item difficulty already carry a constant).
-    categories_start, missing_codes : forwarded to ``expand_data``.
+    categories_start : int
+        Required (no default): 1 if responses are coded 1..K, 0 if 0..K-1.
+        Forwarded to ``expand_data``, which explains why it has no default.
+    missing_codes : forwarded to ``expand_data``.
     covariate_missing_codes : tuple
         Sentinel(s) treated as missing in X/Q/W (NaN is always missing).
     center : bool or dict
@@ -625,6 +628,9 @@ def load_data(
     """
     if spec is None:
         raise ValueError("load_data requires a tree `spec` to expand the data.")
+    # Checked before any file is read, so the error comes first.
+    from irtree.data_prep import _require_categories_start
+    _require_categories_start(categories_start)
     if roles is not None and any(
         c is not None for c in (person_covariates, item_covariates, cell_covariates)
     ):

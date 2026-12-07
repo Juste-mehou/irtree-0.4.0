@@ -1,7 +1,8 @@
 # The Deterministic Questionnaire
 
-*Model-specification questionnaire for `irtree` (package 0.4). Source: "Week 7
-thoughts" (J. M. Mehou), corrected against the code.*
+*Model-specification questionnaire for `irtree` (package 0.4, checked against
+`main` on 2026-12-04). Source: "Week 7 thoughts" (J. M. Mehou), corrected
+against the code.*
 
 ## Purpose
 
@@ -41,13 +42,37 @@ the required questions on its path are answered.
 
 ## Order of asking
 
-IDs are stable, but the order differs from the numbering in one place: the
+IDs are stable, but the order differs from the numbering in three places: the
 covariate questions of Section 2 come **after** Section 4, because a covariate on
-a shared parameter must be declared identically on every node that shares it.
+a shared parameter must be declared identically on every node that shares it;
+Q4.4 (pooling γ) comes after them, because it needs the person×item
+declarations of Q2.3; and Q6.2 (outputs) comes before Q6.1, so the reviewed
+program includes the outputs and the confirmation is the last answer.
 
 ```
-Section 0 → Section 1 → Q2.0–Q2.2b → Section 4 → Q2.3–Q2.3a → Section 3 → Section 5 → Section 6
+Section 0 → Section 1 → Q2.0–Q2.2b → Q4.0–Q4.3 → Q2.3–Q2.3a → Q4.4 → Section 3 → Section 5 → Q6.2 → Q6.1
 ```
+
+## Implementation
+
+`irtree.questionnaire` is this document as code, and the shared core of every
+interface (text prompts, notebook form, web page, AI interviewer).
+`questions.py` holds the questions as data, with each one's reachability rule,
+options, default and check. `Form` keeps the answers and works out the rest:
+which questions are asked now, which answers are missing or no longer apply,
+and the checks. `compile.py` writes the program, and the objects are built by
+running that same program. Interface A is `irtree.wizard()`.
+
+A compound question here is split into sub-questions with dotted ids, so that
+every id holds one value: Q1.2 → `Q1.2.table`, `.layout`, `.person_id`,
+`.item_id`, `.response_col`, `.item_columns`, `.categories_start`; Q1.4 →
+`Q1.4.table`, `Q1.4.roles[X|Q|W]`; Q3.2 → `Q3.2.scope`, `.family`, `.mean`,
+`.variance`, `.value`, `.alpha`, `.beta`, `.scale`, `.c_alpha`, `.c_beta`;
+Q3.3c → `Q3.3c.prior`, `.eta`, `.rho`, `.mean`, `.variance`, `.alpha`, `.beta`.
+A question asked per node, covariate kind, prior parameter or correlation
+family carries the index in brackets: `Q2.1[2]`, `Q1.7[X]`, `Q3.2.mean[b]`,
+`Q3.3b[theta]`. An answer is kept only while its question is still asked and the
+answer is still valid, and changing the tree clears the answers of Sections 2–4.
 
 ## What changed from the Week 7 draft
 
@@ -58,16 +83,31 @@ Section 0 → Section 1 → Q2.0–Q2.2b → Section 4 → Q2.3–Q2.3a → Sect
 | Q1.5 | **New**: missing-value codes | Needed by `load_data`; the draft's closing note referred to it but no question asked it |
 | Q1.6 | **New** (optional): covariate formulas | `load_data(formulas=...)` |
 | Q2.1 / Q2.2 | Merged into one model question (Q2.1); Q2.2 retired | Link and model asked separately allow pairs that do not exist (probit GPCM, logit GRM); PCM was missing |
-| Q2.2a | GRM removed from the list | GRM nodes have no discrimination |
+| Q2.2a | GRM removed from the list | GRM nodes had no discrimination (superseded: see below) |
 | Q2.2b | Outcome count taken from the tree; only homogeneous vs mixed asked | The number of outcomes is fixed by Section 0 |
 | Q2.3 | Asked after Section 4; choices propagate across shared traits and shared b | Identical declarations are required, else validation fails |
 | Q3.1–Q3.2 | Only priors the sampler honours; θ mean fixed at 0; scope (all nodes / one node) added; thresholds, missing-covariate priors and slope variance added | `priors.set()` rejects the rest (0.4 fixes) |
 | Q3.3b–c | Shifted Beta and bounded Normal kept for two-member blocks; a-correlation also covers logit nodes with slopes | Both are implemented; logit and GPCM nodes have slopes |
-| Q4.2–Q4.3 | Slope sharing excludes GRM and one-slope nodes; guessing sharing is probit 3PL only | Constraint validation |
+| Q4.2–Q4.3 | Slope sharing excludes GRM and one-slope nodes; guessing sharing is probit 3PL only | Constraint validation (GRM part superseded: see below) |
 | Q5.1 | Minimum 1600 iterations in evidence mode for every model | Burn-in floor 600 + 1000 kept draws, Gibbs or not |
 | Q5.2a | Meaning of `n_warmup` in each mode corrected | Cap for models with MH, burn-in for pure-Gibbs models |
 | Q5.7 | "Cuts burn-in 2–5×" removed | Never measured |
 | Section 6 | **New**: compile, validate, confirm | The AI's confirmation step needs the summaries and the validation result |
+
+## What changed since 0.4.0
+
+Package changes merged between 2026-10-25 and 2026-12-04 (see `CHANGELOG.md`,
+Unreleased).
+
+| ID | Change | Why (from the code) |
+|---|---|---|
+| Q1.7 | **New**: center or scale the covariates | `load_data(center=..., scale=...)` |
+| Q2.1 | GRM split into four options: with or without slopes, probit or logit; an Update column added | `GRMNode(link="logit")` (key `"logit-grm"`) and `GRMNode(discrimination=True)` |
+| Q2.2a | Asked again for a GRM with slopes | `common_discrimination=True` gives such a node one slope; on a GRM without slopes it has no effect |
+| Q2.2b | Note added: a mixed GRM with slopes is updated by MH | Not augmentable (`GRMNode.augmentable`) |
+| Section 3 | A GRM with slopes counts as a node with free slopes (σ² = 1 rule) and can enter an a-correlation block | Priors and constraints test `has_discrimination` |
+| Q4.1–Q4.2 | A GRM with slopes can share slopes; sharing or correlating its slopes, or sharing its thresholds, moves a polytomous GRM to the MH path | `Constraints` validation; run-local routing in `mcmc_sampler` |
+| Q6.2 | Diagnostic tables and posterior draws added to the outputs | `fit.diagnostics()`, `fit.draws()` |
 
 ------------------------------------------------------------------------
 
@@ -176,14 +216,14 @@ Section 0 → Section 1 → Q2.0–Q2.2b → Section 4 → Q2.3–Q2.3a → Sect
 
 - **Type:** bool
 - **Default:** no
-- **Asked when:** Q0.1 = custom, or Q0.2a = custom
+- **Asked when:** Q0.1 = custom (Q0.2a = custom already asks for names)
 - **Maps to:** nothing yet
 
 ### Q0.4a: Node names 1…R; category names 1…K
 
 - **Type:** text, one per node and one per category
 - **Default:** required
-- **Asked when:** Q0.4 = yes
+- **Asked when:** Q0.4 = yes, or Q0.2a = custom
 - **Maps to:** `node_names`, `category_names`
 
 ------------------------------------------------------------------------
@@ -260,6 +300,26 @@ person, one column per item) or long (one row per person-item cell).
 - **Asked when:** Q1.0 = yes
 - **Maps to:** `load_data(formulas={"X": ..., "Q": ..., "W": ...})`
 
+### Q1.7: Center or scale the covariates? (new, optional)
+
+- **Description:** Centering subtracts each column's observed mean, after the
+  tables are aligned, so that the covariate does not shift the traits or
+  item locations, whose means are fixed. Scaling divides by the standard
+  deviation; both
+  together standardize. Constant columns (such as an intercept) and missing
+  entries are never changed.
+- **Type:** per kind (X, Q, W): single + optional list of columns
+- **Options:** as given · center · scale · center and scale (standardize);
+  each for all columns of the kind or for the named columns only
+- **Default:** as given (off)
+- **Asked when:** Q1.0 = yes
+- **Warning shown:** covariates with missing values that are not standardized,
+  while the missing-value prior stays at its default N(0, 1) (Q3.2), which
+  assumes standardized covariates
+- **Maps to:** `load_data(center=..., scale=...)`: `True` for every kind, or a
+  dict per kind such as `{"X": True, "Q": ["load"], "W": False}` (a list names
+  the columns)
+
 ------------------------------------------------------------------------
 
 ## Section 2: Node models (`node_models`)
@@ -277,27 +337,34 @@ Section 4.
 
 ### Q2.1: Which model governs node r? (merged with the former Q2.2)
 
-- **Description:** Probit models are sampled by exact Gibbs draws (fast, no
-  tuning); logit models by Metropolis-Hastings. The link is a per-node choice.
+- **Description:** Probit models are sampled mostly by exact Gibbs draws (fast,
+  little tuning); logit models by Metropolis-Hastings (MH). The link is a
+  per-node choice. The Update column says which; it is information, not a
+  question.
 - **Type:** single
 - **Options** (filtered by node r's number of outcomes):
 
-  | Option | Outcomes | Class (`make_node` key) |
-  |---|---|---|
-  | Rasch / 1PL, probit | 2 | `ProbitRaschNode` (`"rasch"`) |
-  | 2PL, probit | 2 | `ProbitTwoPLNode` (`"2pl"`) |
-  | 3PL, probit | 2 | `ProbitThreePLNode` (`"3pl"`) |
-  | Rasch / 1PL, logit | 2 | `LogitRaschNode` (`"logit-rasch"`) |
-  | 2PL, logit | 2 | `LogitTwoPLNode` (`"logit-2pl"`) |
-  | 3PL, logit | 2 | `LogitThreePLNode` (`"logit-3pl"`) |
-  | GRM (graded response), probit | ≥ 2 | `GRMNode` (`"grm"`) |
-  | GPCM (generalized partial credit), logit | ≥ 2 | `GPCMNode` (`"gpcm"`) |
-  | PCM (partial credit, a = 1), logit | ≥ 2 | `PCMNode` (`"pcm"`) |
-  | custom | any | a user `CustomNode` subclass (code, not a choice) |
+  | Option | Outcomes | Class (`make_node` key) | Update |
+  |---|---|---|---|
+  | Rasch / 1PL, probit | 2 | `ProbitRaschNode` (`"rasch"`) | Gibbs |
+  | 2PL, probit | 2 | `ProbitTwoPLNode` (`"2pl"`) | Gibbs |
+  | 3PL, probit | 2 | `ProbitThreePLNode` (`"3pl"`) | Gibbs |
+  | Rasch / 1PL, logit | 2 | `LogitRaschNode` (`"logit-rasch"`) | MH |
+  | 2PL, logit | 2 | `LogitTwoPLNode` (`"logit-2pl"`) | MH |
+  | 3PL, logit | 2 | `LogitThreePLNode` (`"logit-3pl"`) | MH |
+  | GRM (graded response, a = 1), probit | ≥ 2 | `GRMNode` (`"grm"`) | Gibbs; thresholds of polytomous items by a Cowles (MH) step |
+  | GRM with slopes, probit | ≥ 2 | `GRMNode(discrimination=True)` (`"grm"`, `discrimination=True`) | Binary items as a probit 2PL (Gibbs). Polytomous: θ and coefficients by Gibbs, slopes and thresholds by MH; the whole node by MH when its items are mixed or its slopes or thresholds are shared or correlated across nodes (Section 4, Q3.3) |
+  | GRM (a = 1), logit | ≥ 2 | `GRMNode(link="logit")` (`"logit-grm"`) | MH |
+  | GRM with slopes, logit | ≥ 2 | `GRMNode(link="logit", discrimination=True)` (`"logit-grm"`, `discrimination=True`) | MH |
+  | GPCM (generalized partial credit), logit | ≥ 2 | `GPCMNode` (`"gpcm"`) | MH |
+  | PCM (partial credit, a = 1), logit | ≥ 2 | `PCMNode` (`"pcm"`) | MH |
+  | custom | any | a user `CustomNode` subclass (code, not a choice) | MH |
 
-- **Default:** Rasch / 1PL, probit (binary nodes); GRM (polytomous nodes)
+- **Default:** Rasch / 1PL, probit (binary nodes); GRM (a = 1), probit
+  (polytomous nodes)
 - **Asked when:** always, per node
-- **Maps to:** `node_models[r] = make_node(key, ...)`
+- **Maps to:** `node_models[r] = make_node(key, ...)`; a GRM with slopes adds
+  `discrimination=True`
 - **Custom:** the form records a reference to the user's class; writing the
   class (its `log_prob`) is Input 3 territory. A custom node is updated by MH.
 
@@ -308,15 +375,19 @@ Section 4.
 - **Type:** single
 - **Options:** per item · common
 - **Default:** per item
-- **Asked when:** Q2.1 ∈ {2PL, 3PL (probit or logit), GPCM}
-- **Maps to:** `common_discrimination=False / True`
+- **Asked when:** Q2.1 ∈ {2PL, 3PL (probit or logit), GPCM, GRM with slopes
+  (probit or logit)}
+- **Maps to:** `common_discrimination=False / True`. On a GRM it takes effect
+  only with `discrimination=True`; the package accepts it without and keeps
+  a = 1, so the form never asks it there.
 
 ### Q2.2b: Do all items at node r have the same number of outcomes?
 
 - **Description:** Homogeneous: every item has the node's number of outcomes.
   Mixed: give one count per item (e.g. [2, 2, 3, 3]); binary items follow the
   binary form of the model inside the same node. All polytomous items must have
-  the same count, equal to the node's.
+  the same count, equal to the node's. A mixed GRM with slopes is updated
+  entirely by MH.
 - **Type:** single + (mixed) integer per item
 - **Options:** homogeneous · mixed
 - **Default:** homogeneous
@@ -351,8 +422,9 @@ Every parameter has a default, so the section can be skipped. Resolution order:
 node level → type level → package default.
 
 **Package defaults:** θ ~ N(0, σ²) with σ² ~ InvGamma(1, 1) on dimensions whose
-at least one node is slope-free (Rasch, GRM, PCM), and σ² = 1 where every node
-has free slopes (identification); b ~ N(0, τ²) with τ² ~ InvGamma(1, 1) per b-group (also
+at least one node is slope-free (Rasch, PCM, GRM without slopes), and σ² = 1
+where every node has free slopes (2PL, 3PL, GPCM, GRM with slopes;
+identification); b ~ N(0, τ²) with τ² ~ InvGamma(1, 1) per b-group (also
 the GRM thresholds); a ~ TruncNormal(1, 0.5) on (0, ∞); c ~ Beta(5, 17);
 β, κ, γ ~ N(0, τ²) with τ² ~ InvGamma(1, 1); missing covariate values ~ N(0, 1);
 θ correlations estimated, LKJ(1) over all latent dimensions; b and a correlations
@@ -372,10 +444,17 @@ else, so a form answer can never run a different model than it says.
 
 - **Type:** multi
 - **Options** (each offered only where the parameter exists):
-  - b: item difficulty (binary items)
-  - thresholds / steps (GRM, GPCM, PCM; mixed nodes: binary and polytomous items separately)
+  - b: item locations, difficulties and thresholds/steps alike (key `"b"`;
+    use the scope at Q3.2 to target one node)
+  - mixed nodes only: b of the binary items (`"b.binary"`) and thresholds of
+    the polytomous items (`"b.poly"`)
   - a: slopes
-  - a variance (estimate the spread of slopes)
+  - a variance (estimate the spread of slopes), offered only at nodes where
+    the sampler supports it: not a node with one common slope, not a probit
+    3PL node with its own slopes, and not a slope-sharing group whose members
+    are all probit and include a probit 2PL (a binary GRM with slopes counts as
+    one); those combinations pass `priors.set(force=True)` and the constraint
+    checks but fail inside the sampler
   - c: guessing (3PL)
   - θ variance
   - β, κ, γ: covariate coefficients
@@ -387,7 +466,11 @@ else, so a form answer can never run a different model than it says.
 ### Q3.2: Prior for each selected parameter
 
 - **Description:** A distribution in the variance slot means "estimate this
-  variance with that prior".
+  variance with that prior". When both a and its variance are changed they
+  share one scope question (a's), and the slope family is TruncNormal (a
+  LogNormal with an estimated variance is not supported at probit nodes).
+  "All nodes" is offered for the a variance only when every node with slopes
+  can take it.
 - **Type:** scope (all nodes, or one node r) + family + hyperparameters
 - **Options:**
 
@@ -395,7 +478,7 @@ else, so a form answer can never run a different model than it says.
   |---|---|---|
   | b, thresholds/steps, β, κ, γ | `NormalPrior(mean, variance)` without bounds; mean any value; variance a number or `InvGammaPrior(α, β)` | Gibbs |
   | θ variance | a number (fixed), `InvGammaPrior(α, β)` (Gibbs) or `HalfNormalPrior(scale)` on the SD (MH); θ's mean stays 0 | — |
-  | a | `TruncNormalPrior(mean, variance, lower=0)` (Gibbs) · `LogNormalPrior(mean, variance)` without bounds (MH) | — |
+  | a | `TruncNormalPrior(mean, variance, lower=0)` (Gibbs) · `LogNormalPrior(mean, variance)` without bounds (MH); at a polytomous GRM with slopes, a is moved by MH under either prior | — |
   | a variance | `InvGammaPrior` or `HalfNormalPrior` in the slope prior's variance slot, with `force=True` (MH; not with one slope per node) | MH |
   | c | `BetaPrior(α, β)` | Gibbs (probit), MH (logit) |
   | missing X/Q/W | `NormalPrior(mean, variance)` with a fixed variance | Gibbs, or MH where a logit node uses it |
@@ -423,8 +506,11 @@ else, so a form answer can never run a different model than it says.
 ### Q3.3a: Which families are correlated?
 
 - **Type:** multi
-- **Options:** θ (latent dimensions) · b (binary nodes) · a (nodes with per-item slopes)
-- **Default:** required
+- **Options:** θ (latent dimensions) · b (binary nodes) · a (nodes with per-item
+  slopes, GRM with slopes included); b and a are offered only when at least two
+  eligible nodes belong to different sharing groups, since a block takes one
+  node per sharing group
+- **Default:** θ when D ≥ 2 (the package default), otherwise required
 - **Asked when:** Q3.3 = yes
 - **Maps to:** which correlation keys receive a block and a prior
 
@@ -438,7 +524,8 @@ else, so a form answer can never run a different model than it says.
 - **Options:**
   - θ: blocks of dimensions 1…D; empty = all D dimensions in one block
   - b: blocks of binary nodes; no two nodes from the same b-sharing group
-  - a: blocks of nodes with per-item slopes; no two from the same a-sharing group
+  - a: blocks of nodes with per-item slopes; no two from the same a-sharing
+    group; a polytomous GRM in a block is updated by MH
 - **Default:** required
 - **Asked when:** that family was selected at Q3.3a
 - **Maps to:** `Constraints(theta_corr=[...], b_corr=[...], a_corr=[...])`
@@ -456,10 +543,14 @@ else, so a form answer can never run a different model than it says.
   | `NormalPrior(mean, variance, lower=-1, upper=1)` | 2 only | MH (Fisher-z) |
   | `BetaPrior(alpha, beta, lower=-1, upper=1)` | 2 only | MH (Fisher-z) |
 
-- **Default:** θ `LKJPrior(eta=1)`; b and a `FixedCorrelation(rho=0)`
+- **Default:** `LKJPrior(eta=1)` for every selected family. (Selecting b or a
+  means its correlation is estimated; a declared `b_corr` or `a_corr` block
+  without a prior stays at 0 with no chain column and no warning, so the form
+  always writes the prior.)
 - **Asked when:** that family was selected at Q3.3a
 - **Note:** one prior per family (it applies to all its blocks); for θ the
-  two-member priors require D = 2
+  two-member priors require D = 2; the form offers a scalar fixed correlation
+  (a G×G matrix is written in code)
 - **Maps to:** `priors.set("theta.correlation" | "b.correlation" | "a.correlation", PriorSpec)`
 
 ------------------------------------------------------------------------
@@ -482,6 +573,8 @@ sharing b; γ pooling is opt-in (Q4.4). Correlation is Section 3.
 - **Type:** list of groups of 1-based node numbers, e.g. [[1, 3], [2, 4]]
 - **Rule:** members have the same number of outcomes and the same per-item
   outcome counts (both homogeneous, or identical mixed vectors)
+- **Note:** sharing the thresholds of a polytomous GRM with slopes moves that
+  node to the MH path
 - **Default:** none
 - **Asked when:** Q4.0 = yes
 - **Maps to:** `Constraints(b_shared=[...])` (`share_nodes(1, 3)` is the same as `[1, 3]`)
@@ -489,8 +582,9 @@ sharing b; γ pooling is opt-in (Q4.4). Correlation is Section 3.
 ### Q4.2: Share slopes a?
 
 - **Type:** list of groups
-- **Rule:** members have per-item slopes (2PL, 3PL, GPCM; not GRM or PCM, not
-  one-slope-per-node nodes)
+- **Rule:** members have per-item slopes (2PL, 3PL, GPCM, GRM with slopes; not
+  PCM or GRM without slopes, not one-slope-per-node nodes)
+- **Note:** a polytomous GRM in a slope-sharing group is updated by MH
 - **Default:** none
 - **Asked when:** Q4.0 = yes and ≥ 2 such nodes exist
 - **Maps to:** `Constraints(a_shared=[...])`
@@ -614,14 +708,19 @@ conveniences.
 - **Type:** bool (confirm / go back)
 - **Default:** required
 - **Asked when:** always
-- **Maps to:** `irtree_fit(...)` when confirmed
+- **Maps to:** the compiled program (its `model.fit(...)` runs when the user chooses)
 
 ### Q6.2: Outputs after the run (optional)
 
 - **Type:** multi
-- **Options:** console verdict (always) · diagnostics table · HTML report
-  (`fit.report`, first 50 parameters plotted, or a number, or all) · posterior
-  table · logistic-equivalent estimates (`fit.to_logit()`) · WAIC / LOO
+- **Options:** console verdict (always) · diagnostics (`fit.diagnostics()`: a
+  short summary plus the tables `overview`, `by_kind`, `params`, `flagged` with
+  a plain-language reason, and `sampler`; `to_excel(path)` saves them) · HTML
+  report (`fit.report(path, plot_params=...)`, first 50 parameters plotted, or
+  a number, or all) · posterior table (`fit.summary()`, `fit.summary_df()`) ·
+  posterior draws as a DataFrame (`fit.draws(params=, kind=, long=)`) ·
+  logistic-equivalent estimates (`fit.to_logit()`) · WAIC / LOO (`fit.waic()`,
+  `fit.loo()`)
 - **Default:** console verdict and posterior table
 - **Asked when:** always
 - **Maps to:** the calls after `irtree_fit`
@@ -630,34 +729,71 @@ conveniences.
 
 ## The compiled program
 
-A complete form compiles to one program, in this order (shown for a custom
-two-node tree with person covariates):
+A complete form compiles to one program, one block per section, written with
+the `IRTree` model object; each line is tagged with the questions it comes
+from. The objects the wizard returns are built by running this program, so the
+reviewed code and the objects cannot differ. Example (a custom two-node tree
+with a centered person covariate and one changed prior), as produced by
+`Form.code()`:
 
 ```python
 import irtree
-from irtree import Constraints, NormalPrior
+from irtree import IRTree, node, NormalPrior
 
-spec = irtree.IRTreeSpec(mapping=[[0, float("nan")], [1, 0], [1, 1]],      # Q0.3d
-                         node_names=("engagement", "accuracy"))            # Q0.4a
-data = irtree.load_data("responses.csv", spec=spec, person_id="id",       # Q1.2
-                        person_covariates="persons.csv",                    # Q1.3
-                        categories_start=1, missing_codes=(99,))            # Q1.2, Q1.5
-nodes = [irtree.make_node("rasch", person_covariates=["escs"]),            # Q2.1, Q2.3a
-         irtree.make_node("2pl")]
-constraints = None                                                          # Section 4
-priors = irtree.build_default_priors(spec, nodes)                           # Q3.0
-priors.set("b", NormalPrior(mean=1.0, variance=1.0), node=1)                # Q3.2
-fit = irtree.irtree_fit(data, spec, nodes, priors=priors, constraints=constraints,
-                        n_iter=2000, n_chains=4, seed=42)                   # Section 5
-fit.summary()                                                               # Q6.2
+# Section 0: the tree
+tree = irtree.IRTreeSpec(  # Q0.3a-Q0.4a: custom tree
+    mapping=[[0, None], [1, 0], [1, 1]],
+    node_names=("engagement", "accuracy"),
+    category_names=("no", "perhaps", "yes"),
+)
+model = IRTree(tree=tree)
+
+# Section 1: the data
+model.data(
+    "responses.csv",
+    categories_start=1,  # Q1.2
+    person_id="id",
+    person_covariates="persons.csv",  # Q1.3
+    center={"X": True},  # Q1.7
+)
+
+# Section 2: node models
+model.nodes([
+    node("rasch", person_cov=["escs"]),  # Q2.1-Q2.3a: node 1 (engagement)
+    node("2pl"),  # Q2.1-Q2.3a: node 2 (accuracy)
+])
+
+# Section 3: priors and correlations
+model.prior("b", NormalPrior(mean=1.0, variance=1.0), node=1)  # Q3.2
+
+# Section 5: run
+fit = model.fit(iters=2000, chains=4, seed=42)  # Q5.1-Q5.7
+
+# Section 6: outputs
+fit.summary()  # Q6.2
 ```
+
+Only answers that differ from the package defaults produce lines (except the
+tree, the data and `categories_start`, which are always written). The same
+model in the functional API is `load_data(...)`, `make_node(...)`,
+`build_default_priors(...)` and `priors.set(...)`, `Constraints(...)`, and
+`irtree_fit(...)`; `tests/test_model_builder.py` checks that both give
+identical draws.
 
 ## Testing the "100%" guarantee
 
-The finite-choice part of the form can be enumerated. The intended check is: for
-every reachable path (or a large random sample of them), compile the answers
-and require that every validation passes and that the generated code matches
-the objects built directly. A machine-readable version of this document (the
-questions as data, the reachability rules as expressions, one `compile(answers)`
-function) makes that check automatic and keeps this document generated from the
-same source.
+A complete form must either be refused at review, with a message that names the
+question to change, or run. `tests/_questionnaire_paths.py` walks the
+questionnaire with random valid answers (custom and built-in trees, both
+starting codes, covariates in separate tables or one long table, centering,
+mixed nodes, sharing, changed priors, correlation blocks), generates data that
+fits the tree, confirms the review, and fits the compiled program with a short
+run. `tests/test_questionnaire.py` runs 12 paths on every commit;
+`tests/test_questionnaire_paths.py` (slow) runs 588 more. All of them fit.
+
+Three combinations that the package's own checks accept but its sampler rejects
+were found this way, and the form no longer offers them (see Q3.1 and Q3.2):
+an estimated slope variance at a probit 3PL node with its own slopes, in a
+slope-sharing group of probit nodes that includes a probit 2PL (or a binary GRM
+with slopes, which is the same model), and with a LogNormal slope prior at a
+probit node.
