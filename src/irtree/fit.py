@@ -708,7 +708,8 @@ def irtree_fit(
     priors : Priors or None
         Prior specification.  If ``None``, defaults are built via
         :func:`~irtree.priors.build_default_priors` (which fixes the theta
-        variance at 1 on dimensions with free discriminations).  Trait covariance is
+        variance at 1 on dimensions whose nodes all have free discriminations).
+        Trait covariance is
         specified through the ``Priors`` object via
         ``priors.set("theta.correlation", FixedCorrelation(rho=0.3))``
         or ``priors.set("theta.correlation", LKJPrior(eta=1.0))``.

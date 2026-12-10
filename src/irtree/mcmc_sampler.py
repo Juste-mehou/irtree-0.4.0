@@ -62,11 +62,14 @@ handled in one place.
 5. Location move: theta_d, the b-groups on d and the GRM latent responses
    shifted by a common c drawn from its exact conditional (Liu & Sabatti
    2000).
-6. sigma2 (gibbs_sigma2 or _mh_sigma2_halfnormal; fixed values are used as
-   given), theta correlation within each Constraints(theta_corr=...) block
-   (one block of all D dims by default; InvWishart Gibbs per block, LKJ via
-   _mh_rho_fisher_z for 2 dims or _mh_correlation_vine for more),
-   b.variance (InvGamma).
+6. sigma2 (gibbs_sigma2 or _mh_sigma2_halfnormal on uncorrelated
+   dimensions; _mh_dr_variance on dimensions correlated under LKJ or a fixed
+   non-zero correlation; fixed values are used as given; read from Sigma
+   under InvWishart), theta correlation within each
+   Constraints(theta_corr=...) block (one block of all D dims by default;
+   InvWishart Gibbs per block, LKJ via _mh_rho_fisher_z for 2 dims or
+   _mh_correlation_vine for more), b.variance (InvGamma; _mh_dr_variance
+   inside a b-correlation group under LKJ or a fixed correlation).
 7. b-correlation groups: probit groups jointly given the logit groups
    (gibbs_b_correlated_from_stats / gibbs_theta_given), logit groups by
    item-wise MH with the conditional prior; then Sigma_b.
@@ -4156,14 +4159,6 @@ def run_chain(
                            - mu_a_vec[None, :])
                     R_a = params["a.corr_matrix"][cg_idx]
 
-                    def _mvn_ll(vv, A_c=A_c, R_a=R_a):
-                        sd = np.sqrt(vv)
-                        S_ = R_a * np.outer(sd, sd)
-                        sign, logdet = np.linalg.slogdet(S_)
-                        if sign <= 0:
-                            return -np.inf
-                        Q = np.linalg.solve(S_, A_c.T)
-                        return -0.5 * A_c.shape[0] * logdet - 0.5 * float(np.sum(A_c.T * Q))
 
                     vv = np.array([_a_group_var(g_) for g_ in cg])
                     for k in range(G_cg):
@@ -4173,18 +4168,11 @@ def run_chain(
                         key_v = f"a.variance_{g_}"
                         st_v = adapt_states[key_v].step_size if key_v in adapt_states else 0.3
                         vprior = getattr(priors.resolve("a", a_reps[g_]), "variance", None)
-                        prop_v = vv.copy()
-                        prop_v[k] = vv[k] * math.exp(st_v * rng.standard_normal())
-                        la = ((_mvn_ll(prop_v) + _log_variance_hyperprior(prop_v[k], vprior)
-                               + math.log(prop_v[k]))
-                              - (_mvn_ll(vv) + _log_variance_hyperprior(vv[k], vprior)
-                                 + math.log(vv[k])))
-                        acc_v = math.log(max(rng.uniform(), 1e-300)) < la
-                        if acc_v:
-                            vv = prop_v
-                            params["a.variance"][g_] = float(vv[k])
-                        if key_v in adapt_states and t < adapt_until:
-                            adapt_states[key_v] = adapt_step(adapt_states[key_v], acc_v, t)
+                        # Same target and update as the trait and b
+                        # variances of a correlated population.
+                        vv, acc_v = _mh_dr_variance(A_c, R_a, vv, k, vprior, st_v, rng)
+                        params["a.variance"][g_] = float(vv[k])
+                        _tally(key_v, acc_v)
 
                 if a_corr_is_lkj:
                     # Centre at the prior mean: the rho updates evaluate
