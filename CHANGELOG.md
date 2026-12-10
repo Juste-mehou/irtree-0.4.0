@@ -104,7 +104,15 @@ All notable changes to `irtree` are documented here. The format follows
   prior). The estimated variance of a b-group in a b-correlation group
   (LKJ or fixed non-zero) had the same problem and gets the same update
   (`b.variance_mh_{g}`). Uncorrelated dimensions and groups keep the exact
-  inverse-gamma draw; an InverseWishart prior was not affected.
+  inverse-gamma draw; an InverseWishart prior was not affected. The
+  variances of correlated discrimination groups, already updated with the
+  full density, now use the same update (five steps per iteration instead
+  of one).
+- **Defaults docstring.** `priors.py` said the theta variance is fixed at 1
+  on a dimension where *some* node has free discriminations; the code fixes
+  it where *every* node has them (a node without slopes already sets the
+  scale). The docstring also listed FixedCorrelation(0) as the default for
+  every correlation; the trait default is LKJ(1).
 - **Estimated slope variance.** A hierarchical variance in the a prior
   (`TruncNormalPrior(..., variance=InvGammaPrior())` or `HalfNormalPrior`,
   set with `force=True`) was read as a number by three slope updates, which
