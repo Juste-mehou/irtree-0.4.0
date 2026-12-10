@@ -76,6 +76,21 @@ All notable changes to `irtree` are documented here. The format follows
   (run-local routing; the caller's node objects are not changed).
 
 ### Fixed
+- **Variances of correlated traits and of correlated b-groups.** With
+  `Sigma = D R D` and `R != I` (an estimated LKJ correlation, the default for
+  two or more dimensions, or a fixed non-zero one), each estimated trait
+  variance was drawn from the inverse-gamma posterior of its own dimension's
+  traits alone. That ignores what the other dimensions say through `R`, so it
+  was not the full conditional and the chain did not target the posterior:
+  in a test with 30 items per dimension and a correlation of 0.9, the
+  posterior SD of a trait variance came out up to 25% too wide. These
+  variances are now updated by MH on `log v` with the full multivariate
+  normal density (`_mh_dr_variance`, five random-walk steps per iteration;
+  adaptation key `sigma2_mh_{d}`, or `log_sigma_{d}` under a HalfNormal
+  prior). The estimated variance of a b-group in a b-correlation group
+  (LKJ or fixed non-zero) had the same problem and gets the same update
+  (`b.variance_mh_{g}`). Uncorrelated dimensions and groups keep the exact
+  inverse-gamma draw; an InverseWishart prior was not affected.
 - **Estimated slope variance.** A hierarchical variance in the a prior
   (`TruncNormalPrior(..., variance=InvGammaPrior())` or `HalfNormalPrior`,
   set with `force=True`) was read as a number by three slope updates, which
