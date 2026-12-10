@@ -12,6 +12,9 @@ the context object (``form.Ctx``).
 """
 from __future__ import annotations
 
+from dataclasses import replace
+
+from irtree.questionnaire.examples import EXAMPLES
 from irtree.questionnaire.schema import REQUIRED, AnswerError, Option, Question
 
 # ---------------------------------------------------------------------------
@@ -265,9 +268,9 @@ def _scope_options(ctx, p):
     sel = ctx.v("Q3.1") or []
     with_variance = p == "a.variance" or (p == "a" and "a.variance" in sel)
     nodes = ctx.nodes_with("a.variance" if with_variance else p)
-    # An estimated slope variance is not supported at every node with slopes
-    # (Ctx._slope_variance_ok), so "all nodes" is offered only when every node
-    # with slopes can take it.
+    # An estimated slope variance needs per-item slopes (the sampler rejects
+    # it at a node with one common slope), so "all nodes" is offered only
+    # when every node with slopes has per-item slopes.
     blocked = with_variance and any(ctx.has_slopes(r) and r not in nodes for r in range(1, ctx.R + 1))
     out = [] if blocked else [Option("all", "all nodes")]
     return out + [Option(f"node{r}", ctx.node_label(r)) for r in nodes]
@@ -281,13 +284,15 @@ def _scoped_params(ctx):
 
 def _variance_options(ctx, p):
     if p == "theta":
-        return [Option("invgamma", "estimated, InvGammaPrior(alpha, beta) (Gibbs)"),
+        return [Option("invgamma", "estimated, InvGammaPrior(alpha, beta) (exact draw; MH when the "
+                                   "traits are correlated, the default with two or more traits)"),
                 Option("halfnormal", "estimated, HalfNormalPrior(scale) on the SD (MH)"),
                 Option("fixed", "fixed at a value")]
     if p == "a.variance":
         return [Option("invgamma", "InvGammaPrior(alpha, beta) (MH)"),
                 Option("halfnormal", "HalfNormalPrior(scale) (MH)")]
-    return [Option("invgamma", "estimated, InvGammaPrior(alpha, beta) (Gibbs)"),
+    return [Option("invgamma", "estimated, InvGammaPrior(alpha, beta) (exact draw; MH for a "
+                               "b-group in a correlation block)"),
             Option("fixed", "fixed at a value")]
 
 
@@ -354,6 +359,9 @@ QUESTIONS: list[Question] = [
              "table", description="Wide: an id column and one column per item (headers become item ids). "
                                    "Long: person id, item id and response columns.",
              asked=_responses_mode, maps_to="load_data(responses, ...)"),
+    # The long table comes before the id columns, so their examples can use its columns.
+    Question("Q1.4.table", 1, "Your single long table: a CSV/TSV path, or the name of a table you supplied",
+             "table", asked=_long_mode, maps_to="load_data(table, roles=...)"),
     Question("Q1.2.layout", 1, "Layout of the responses table", "single",
              options=[Option("auto", "detect"), Option("wide", "wide"), Option("long", "long")],
              default="auto", asked=_responses_mode, maps_to="responses_layout="),
@@ -375,8 +383,6 @@ QUESTIONS: list[Question] = [
                          "(long format) on both.",
              asked=lambda c, k: c.v("Q1.1") == "separate",
              maps_to="person_covariates= / item_covariates= / cell_covariates="),
-    Question("Q1.4.table", 1, "Your single long table: a CSV/TSV path, or the name of a table you supplied",
-             "table", asked=_long_mode, maps_to="load_data(table, roles=...)"),
     Question("Q1.4.roles", 1, "Which columns are {kind} covariates?", "multi", per="kind",
              indices=lambda c: ["X", "Q", "W"], optional=True, default=lambda c, k: [],
              options=lambda c, k: [Option(n, n) for n in c.covariate_candidates()],
@@ -503,9 +509,7 @@ QUESTIONS: list[Question] = [
              default=lambda c, p: (_scope_options(c, p) or [Option(REQUIRED, "")])[0].key,
              tree_dependent=True, maps_to="node="),
     Question("Q3.2.family", 3, "{param}: prior family", "single", group="prior", per="param",
-             description="With an estimated slope variance the family is TruncNormal (a LogNormal "
-                         "with an estimated variance is not supported at probit nodes).",
-             indices=lambda c: [p for p in (c.v("Q3.1") or []) if p == "a" and "a.variance" not in (c.v("Q3.1") or [])],
+             indices=lambda c: [p for p in (c.v("Q3.1") or []) if p == "a"],
              options=[Option("truncnormal", "TruncNormalPrior on (0, inf) (Gibbs)"),
                       Option("lognormal", "LogNormalPrior (MH)")],
              default="truncnormal", tree_dependent=True),
@@ -627,5 +631,7 @@ QUESTIONS: list[Question] = [
              asked=lambda c, i: c.v("Q5.2") is not None, maps_to="the compiled program"),
 ]
 
+# Sample answers built from the user's tree and data (examples.py).
+QUESTIONS = [replace(q, example=EXAMPLES.get(q.id)) for q in QUESTIONS]
 BY_ID = {q.id: q for q in QUESTIONS}
 assert len(BY_ID) == len(QUESTIONS), "duplicate question ids"

@@ -21,6 +21,20 @@ def _tokens(text: str) -> list[str]:
     return [t for t in _SPLIT.split(text.strip()) if t]
 
 
+def _repeat(tokens: list[str]) -> list[str]:
+    """Expand ``value*count`` shorthand: ``2*3`` is ``2, 2, 2``."""
+    out = []
+    for t in tokens:
+        if "*" in t:
+            v, _, n = t.partition("*")
+            if not n.isdigit():
+                raise AnswerError(f"{t!r}: write value*count, e.g. 2*12.")
+            out += [v] * int(n)
+        else:
+            out.append(t)
+    return out
+
+
 def _option(inst: Instance, token: str):
     t = token.strip()
     for o in inst.options:                       # an option key first (e.g. "2pl", or 0 / 1)
@@ -75,9 +89,9 @@ def parse_text(inst: Instance, text: str):
             return []
         return [t.strip() for t in s.split(",") if t.strip()]
     if kind == "int_list":
-        return [] if s.lower() in _NONE else [_int(t) for t in _tokens(s)]
+        return [] if s.lower() in _NONE else [_int(t) for t in _repeat(_tokens(s))]
     if kind == "number_list":
-        return [] if s.lower() in _NONE else [_number(t) for t in _tokens(s)]
+        return [] if s.lower() in _NONE else [_number(t) for t in _repeat(_tokens(s))]
     if kind == "matrix":
         rows = [r for r in re.split(r"[;\n]", s) if r.strip()]
         return [[None if c.lower() in _NONE else _int(c) for c in _tokens(r)] for r in rows]

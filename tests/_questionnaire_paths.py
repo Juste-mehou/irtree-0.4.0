@@ -15,7 +15,7 @@ import random
 import numpy as np
 import pandas as pd
 
-from irtree.questionnaire import AnswerError, Form
+from irtree.questionnaire import AnswerError, Form, parse_text
 
 CUSTOM_TREES = [
     # (K, R, outcomes, mapping, node_to_latent choices)
@@ -116,7 +116,24 @@ def _choose(inst, form, rng: random.Random):
     return inst.default
 
 
-def random_path(seed: int) -> Form:
+def check_example(form, inst, seen: set) -> None:
+    """Answer the question with its example if it is literal; it must be accepted."""
+    ex = inst.example
+    if ex is None:
+        return
+    assert ex.text.strip(), inst.key
+    if not ex.literal:
+        return
+    value = parse_text(inst, ex.text)
+    try:
+        form.answer(inst.key, value)               # every literal example is a valid answer
+    except AnswerError as e:
+        raise AssertionError(f"{inst.key}: example {ex.text!r} refused: {e}") from None
+    seen.add(inst.id)
+
+
+def random_path(seed: int, on_question=None) -> Form:
+    """``on_question(form, inst)`` is called before each question is answered."""
     rng = random.Random(seed)
     nrng = np.random.default_rng(seed)
     form = Form(tables={})
@@ -136,6 +153,8 @@ def random_path(seed: int) -> Form:
         if inst.key.startswith("Q0.4a"):
             ctx = form._walk()[1]
             form._spec_size = (ctx.R_planned, ctx.K_planned)
+        if on_question is not None:
+            on_question(form, inst)
         if inst.key == "Q6.1":
             form.answer("Q6.1", True)
             continue

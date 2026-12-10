@@ -16,7 +16,7 @@ import pytest
 import irtree
 from irtree.questionnaire import AnswerError, Form, parse_text, wizard
 from irtree.questionnaire.compile import run
-from tests._questionnaire_paths import make_tables, random_path, run_path
+from tests._questionnaire_paths import check_example, make_tables, random_path, run_path
 
 pytestmark = pytest.mark.fast
 
@@ -195,17 +195,19 @@ def test_correlation_families_offered_only_when_a_block_is_possible():
     assert "b" not in fams                                     # every binary node shares b
 
 
-def test_estimated_slope_variance_only_where_supported():
+def test_estimated_slope_variance_needs_per_item_slopes():
+    # Since #19 every node with per-item slopes takes an estimated slope
+    # variance (probit 3PL and shared probit groups included); a node with one
+    # common slope does not (the sampler rejects it).
     spec = irtree.disengagement_tree()
     form = fill(Form(tables=_tables(spec)), {
         "Q0.1": "builtin", "Q0.2": "linear_2node_binary", "Q1.0": False, "Q1.2.table": "responses",
-        "Q1.2.categories_start": 1, "Q2.1[1]": "3pl", "Q2.1[2]": "2pl",
-        "Q3.0": False, "Q3.1": ["a.variance"], **FAST}, confirm=False)
-    scope = form.instance("Q3.2.scope[a.variance]")
-    assert [o.key for o in scope.options] == ["node2"]          # not the probit 3PL node, no "all"
-    assert "Q3.2.family[a]" not in [i.key for i in form.instances()]
-    assert 'model.prior("a", TruncNormalPrior(mean=1.0, variance=InvGammaPrior(alpha=1.0, beta=1.0), '\
-           'lower=0.0), node=2, force=True)' in form.code()
+        "Q1.2.categories_start": 1, "Q2.1[1]": "2pl", "Q2.2a[1]": "common", "Q2.1[2]": "3pl",
+        "Q3.0": False, "Q3.1": ["a.variance", "a"], "Q3.2.family[a]": "lognormal", **FAST}, confirm=False)
+    assert [o.key for o in form.instance("Q3.2.scope[a]").options] == ["node2"]   # no "all", not node 1
+    assert 'model.prior("a", LogNormalPrior(mean=0.0, variance=InvGammaPrior(alpha=1.0, beta=1.0)), '\
+           'node=2, force=True)' in form.code()
+    assert [p for p in form.problems() if p.level == "error"] == []
 
 
 def test_package_notes_are_shown_at_review():
@@ -297,6 +299,67 @@ def test_text_wizard_back_help_exit_and_resume(tmp_path):
     assert any("Review" in line for line in s2.out)
     with contextlib.redirect_stdout(io.StringIO()):
         assert res.fit() is not None
+
+
+@pytest.mark.parametrize("seed", range(12))
+def test_examples_are_accepted(seed):
+    seen = set()
+    random_path(seed, on_question=lambda form, inst: check_example(form, inst, seen))
+    assert seen                                    # examples were shown and accepted
+
+
+def _answer(form, answers):
+    """Answer the given questions in order, leaving the others unanswered."""
+    for k, v in answers.items():
+        form.answer(k, v)
+    return form
+
+
+def test_examples_are_tailored_to_the_data():
+    spec = irtree.disengagement_tree()
+    tables = _tables(spec, start=0)
+    tables["responses"].iloc[0, 1] = 99            # one missing code in the data
+    form = Form(tables=tables)
+    _answer(form, {"Q0.1": "builtin", "Q0.2": "linear_2node_binary", "Q1.0": False, "Q1.2.table": "responses"})
+    assert form.instance("Q1.2.person_id").example.text == "person_id"
+    assert form.instance("Q1.2.categories_start").example.text == "0"     # the codes start at 0
+    form.answer("Q1.2.categories_start", 0)
+    assert form.instance("Q1.5.responses").example.text == "99"
+    _answer(form, {"Q1.5.responses": [99], "Q2.1[1]": "2pl", "Q2.1[2]": "logit-2pl", "Q4.0": True})
+    assert form.instance("Q4.1").example.text == "1 2"
+    assert form.instance("Q4.2").example.text == "1 2"
+    _answer(form, {"Q4.1": [], "Q4.2": [], "Q3.0": True, "Q5.1": 2600, "Q5.2": "evidence", "Q5.2b": 1000})
+    assert form.instance("Q5.5").example.text == "2"                  # 600 + 1000 x 2 <= 2600
+
+
+def test_examples_for_a_custom_tree():
+    form = Form()
+    _answer(form, {"Q0.1": "custom", "Q0.3a": 5})
+    assert form.instance("Q0.3b").example.text == "4"
+    _answer(form, {"Q0.3b": 3})
+    ex = form.instance("Q0.3c").example
+    assert ex.text == "2, 2, 3"
+    form.answer("Q0.3c", parse_text(form.instance("Q0.3c"), ex.text))
+    ex = form.instance("Q0.3d").example
+    assert ex.text == "0 - -; 1 0 -; 1 1 0; 1 1 1; 1 1 2"
+    form.answer("Q0.3d", parse_text(form.instance("Q0.3d"), ex.text))   # the package accepts the tree
+    assert form.instance("Q0.3e").example.text == "1, 2, 2"
+
+
+def test_text_wizard_shows_the_example():
+    from irtree.questionnaire.text_ui import _render
+    form = _answer(Form(), {"Q0.1": "custom", "Q0.3a": 3, "Q0.3b": 2})
+    lines = []
+    _render(form.instance("Q0.3d"), lines.append)
+    assert "   e.g. 0 -; 1 0; 1 1    (a linear tree" in "\n".join(lines)
+
+
+def test_value_times_count_shorthand():
+    form = Form()
+    _answer(form, {"Q0.1": "custom", "Q0.3a": 4, "Q0.3b": 3})
+    assert parse_text(form.instance("Q0.3c"), "2*3") == [2, 2, 2]
+    with pytest.raises(AnswerError):
+        parse_text(form.instance("Q0.3c"), "2*x")
 
 
 def test_text_wizard_quick_reference():

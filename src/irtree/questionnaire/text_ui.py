@@ -64,6 +64,8 @@ def _render(inst: Instance, out: Callable) -> None:
     if inst.options:
         for n, o in enumerate(inst.options, 1):
             out(f"   {n}. {o.label}")
+    if inst.example is not None:
+        out(f"   e.g. {inst.example}")
     if inst.answered:
         out(f"   current answer: {show_value(inst, inst.value)} (Enter keeps it)")
     elif not inst.required:

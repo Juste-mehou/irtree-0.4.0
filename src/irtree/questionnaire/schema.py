@@ -12,7 +12,8 @@ holds exactly one value, so compound questions of ``docs/questionnaire.md``
 from __future__ import annotations
 
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import cached_property
 from typing import Any
 
 
@@ -55,6 +56,24 @@ class AnswerError(ValueError):
 
 
 @dataclass(frozen=True)
+class Example:
+    """A sample answer built from the user's own tree and data.
+
+    ``text`` is typed as is; ``note`` says where it comes from.  ``literal``
+    is False for an illustration that may not apply as typed (a file name
+    when no file was found); every literal example is an answer the form
+    accepts.
+    """
+
+    text: str
+    note: str = ""
+    literal: bool = True
+
+    def __str__(self) -> str:
+        return f"{self.text}    ({self.note})" if self.note else self.text
+
+
+@dataclass(frozen=True)
 class Question:
     """A question template (see module docstring)."""
 
@@ -77,6 +96,15 @@ class Question:
     tree_dependent: bool = False                # cleared when the tree changes
     group: str | None = None                    # consecutive questions of a group are asked
                                                 # index by index (all of node 1, then node 2)
+    example: Any = None                         # Example | (ctx, idx, options) -> Example | None
+
+    def example_for(self, ctx, idx, options) -> Example | None:
+        ex = self.example
+        try:
+            got = ex(ctx, idx, options) if callable(ex) else ex
+        except Exception:                       # an example must never break the form
+            return None
+        return Example(got) if isinstance(got, str) else got
 
     def key(self, idx) -> str:
         return self.id if idx is None else f"{self.id}[{idx}]"
@@ -103,6 +131,12 @@ class Instance:
     default: Any
     value: Any = None
     answered: bool = False
+    example_source: Callable | None = field(default=None, repr=False, compare=False)
+
+    @cached_property
+    def example(self) -> Example | None:
+        """A sample answer for this question, built on first use (or None)."""
+        return self.example_source() if self.example_source is not None else None
 
     @property
     def id(self) -> str:
