@@ -2552,6 +2552,69 @@ def run_chain(
             # scalar hierarchical discrimination variance -> dim 1
             adapt_states[f"a.variance_{g}"] = make_adapt_state(n_warmup_eff, target=target_accept(1), evidence=_evidence)
 
+    # Variances of correlated populations.  With Sigma = D R D and R != I the
+    # full conditional of a variance involves R (see _mh_dr_variance), so the
+    # inverse-gamma draw from one dimension's (or one b-group's) values alone
+    # is not its full conditional.  These variances are updated by MH on
+    # log v with the full multivariate normal density; the others keep their
+    # exact draws.  An InverseWishart prior draws Sigma whole and needs none.
+    _th_corr_spec_s2 = priors.resolve("theta.correlation", None)
+    _R_th0 = np.atleast_2d(np.asarray(params["corr_matrix"], dtype=np.float64))
+    sigma2_dr_dims: list[int] = []
+    if D >= 2 and not isinstance(_th_corr_spec_s2, InverseWishartPrior):
+        _in_block = {d_ for b_ in _th_blocks if len(b_) >= 2 for d_ in b_}
+        for d_ in range(D):
+            if sigma2_prior_type[d_] not in ("invgamma", "halfnormal"):
+                continue
+            if isinstance(_th_corr_spec_s2, FixedCorrelation):
+                off_ = np.delete(_R_th0[d_], d_)
+                if np.allclose(off_, 0.0):
+                    continue
+            elif d_ not in _in_block:
+                continue
+            sigma2_dr_dims.append(d_)
+    sigma2_dr_set = set(sigma2_dr_dims)
+    sigma2_vprior = {
+        d_: getattr(priors.resolve("theta", dim_to_nodes[d_][0]), "variance", None)
+        for d_ in sigma2_dr_dims
+    }
+    # A HalfNormal dimension keeps its 'log_sigma_{d}' block (now on log v);
+    # an inverse-gamma dimension gets 'sigma2_mh_{d}'.
+    sigma2_dr_key = {d_: (f"log_sigma_{d_}" if sigma2_prior_type[d_] == "halfnormal"
+                          else f"sigma2_mh_{d_}") for d_ in sigma2_dr_dims}
+    for d_ in sigma2_dr_dims:
+        if sigma2_dr_key[d_] not in adapt_states:
+            adapt_states[sigma2_dr_key[d_]] = make_adapt_state(
+                n_warmup_eff, target=target_accept(1), evidence=_evidence)
+
+    # b-groups in a b-correlation group (LKJ, or a fixed non-zero
+    # correlation) whose b.variance is estimated.
+    bvar_dr_groups: list[int] = []
+    if any_b_corr and not b_corr_is_iw:
+        for cg_idx_, cg_ in enumerate(b_corr_groups):
+            R_b0 = np.atleast_2d(np.asarray(params["b.corr_matrix"][cg_idx_], dtype=np.float64))
+            for k_, g_ in enumerate(cg_):
+                if g_ >= len(b_tau2_is_free) or not b_tau2_is_free[g_]:
+                    continue
+                if not b_corr_is_lkj and np.allclose(np.delete(R_b0[k_], k_), 0.0):
+                    continue
+                bvar_dr_groups.append(g_)
+    bvar_dr_set = set(bvar_dr_groups)
+    for g_ in bvar_dr_groups:
+        adapt_states[f"b.variance_mh_{g_}"] = make_adapt_state(
+            n_warmup_eff, target=target_accept(1), evidence=_evidence)
+
+    def _tally(key, acc):
+        """Adapt during warmup; afterwards keep counting acceptances."""
+        if key not in adapt_states:
+            return
+        if t < adapt_until:
+            adapt_states[key] = adapt_step(adapt_states[key], acc, t)
+        else:
+            st_ = adapt_states[key]
+            adapt_states[key] = dataclasses.replace(
+                st_, n_accepted=st_.n_accepted + float(acc), n_proposed=st_.n_proposed + 1)
+
     gibbs_owned_dims = [
         d for d in range(D)
         if all(dispatch[_r].is_augmentable for _r in dim_to_nodes[d])
@@ -3742,6 +3805,8 @@ def run_chain(
         # === Sigma2 update per latent dimension (preserves HalfNormal MH exactly) ===
         # Runs *after* the new theta draw, as required by the HalfNormal target density.
         for d in range(D):
+            if d in sigma2_dr_set:
+                continue          # correlated dimension: MH below
             if sigma2_prior_type[d] == "invgamma":
                 params["sigma2"][d] = _gibbs.gibbs_sigma2(
                     params["theta"][d],
@@ -3758,6 +3823,21 @@ def run_chain(
                 params["sigma2"][d]    = math.exp(2.0 * ls_new)
                 if key_ls in adapt_states and t < adapt_until:
                     adapt_states[key_ls] = adapt_step(adapt_states[key_ls], acc_s, t)
+        # Correlated dimensions: theta_p ~ N(0, D R D), so sigma2_d's full
+        # conditional involves R and every dimension's theta.
+        if sigma2_dr_dims:
+            X_th = np.column_stack([np.asarray(params["theta"][d_], dtype=np.float64)
+                                    for d_ in range(D)])
+            R_th = np.atleast_2d(np.asarray(params["corr_matrix"], dtype=np.float64))
+            vv_th = np.array([float(params["sigma2"][d_]) for d_ in range(D)])
+            for d_ in sigma2_dr_dims:
+                key_s = sigma2_dr_key[d_]
+                st_s = adapt_states[key_s].step_size if key_s in adapt_states else 0.3
+                vv_th, acc_s = _mh_dr_variance(X_th, R_th, vv_th, d_, sigma2_vprior[d_], st_s, rng)
+                params["sigma2"][d_] = float(vv_th[d_])
+                if (sigma2_prior_type[d_] == "halfnormal" and params.get("log_sigma") is not None):
+                    params["log_sigma"][d_] = 0.5 * math.log(vv_th[d_])
+                _tally(key_s, acc_s)
 
         # --- Correlated theta update (only when needed and after Z is updated) ---
         corr_spec = priors.resolve("theta.correlation", None)
@@ -3823,7 +3903,7 @@ def run_chain(
         # --- b.variance update: one InvGamma draw per free b-group ---
         if any_b_tau2_free:
             for g in range(len(b_groups)):
-                if not b_tau2_is_free[g]:
+                if not b_tau2_is_free[g] or g in bvar_dr_set:
                     continue
                 b_g = params["b"][g]
                 # For mixed nodes, stack binary and polytomous thresholds
@@ -3841,6 +3921,29 @@ def run_chain(
                 params["b.variance"][g] = _gibbs.gibbs_b_variance(
                     b_g_vals, tau2_alpha_priors[g], tau2_beta_priors[g], rng,
                 )
+
+        # Correlated b-groups: b_i - mu ~ N(0, D R_b D) across the groups of
+        # the correlation group, so each estimated variance is updated by MH
+        # with that density (see _mh_dr_variance).
+        if bvar_dr_groups:
+            for cg_idx, cg in enumerate(b_corr_groups):
+                if not any(g_ in bvar_dr_set for g_ in cg):
+                    continue
+                mu_v = np.array([float(getattr(priors.resolve("b", _b_groups_all[g_][0]),
+                                               "mean", 0.0)) for g_ in cg])
+                B_c = (np.column_stack([np.asarray(params["b"][g_], dtype=np.float64)
+                                        for g_ in cg]) - mu_v[None, :])
+                R_bc = np.atleast_2d(np.asarray(params["b.corr_matrix"][cg_idx], dtype=np.float64))
+                vv_b = np.array([float(params["b.variance"][g_]) for g_ in cg])
+                for k_, g_ in enumerate(cg):
+                    if g_ not in bvar_dr_set:
+                        continue
+                    key_b = f"b.variance_mh_{g_}"
+                    st_b = adapt_states[key_b].step_size if key_b in adapt_states else 0.3
+                    vprior_b = getattr(priors.resolve("b", b_reps[g_]), "variance", None)
+                    vv_b, acc_b = _mh_dr_variance(B_c, R_bc, vv_b, k_, vprior_b, st_b, rng)
+                    params["b.variance"][g_] = float(vv_b[k_])
+                    _tally(key_b, acc_b)
 
         # === b.corr joint draws (post-node-loop, after b.variance) =========
         # For each b-correlation group, replace the independently drawn b arrays
@@ -5163,6 +5266,70 @@ def _log_variance_hyperprior(v: float, vprior) -> float:
         return -v / (2.0 * float(vprior.scale) ** 2) - 0.5 * math.log(v)
     return _log_invgamma_density(v, float(getattr(vprior, "alpha", 1.0)),
                                  float(getattr(vprior, "beta", 1.0)))
+
+
+# Random-walk steps per iteration for a variance of a correlated population.
+# Each step costs one [n, G] quadratic form, negligible next to the theta and
+# b draws, and several steps bring the update close to an exact conditional
+# draw (one step left the variances mixing 3-4x slower than the other blocks).
+_DR_VARIANCE_SUBSTEPS = 5
+
+
+def _mh_dr_variance(
+    X_c:       np.ndarray,
+    R:         np.ndarray,
+    vv:        np.ndarray,
+    k:         int,
+    vprior,
+    step_size: float,
+    rng:       np.random.Generator,
+    n_steps:   int = _DR_VARIANCE_SUBSTEPS,
+) -> tuple[np.ndarray, float]:
+    """MH update of variance k of a covariance Sigma = D R D.
+
+    X_c : [n, G] centred rows, x_i ~ N(0, D R D), D = diag(sqrt(vv)).
+    R   : [G, G] correlation matrix (fixed during this update).
+    vv  : [G] current variances; only vv[k] moves.
+
+    The full conditional of v_k is
+
+        p(v_k | X, R, v_-k)  ∝  prod_i N(x_i; 0, D R D) * p(v_k).
+
+    With Lambda = R^{-1} and y_i = D^{-1} x_i the exponent is
+    -1/2 sum_i y_i' Lambda y_i, which in s_k = sqrt(v_k) has a term in
+    1/s_k^2 AND, whenever row k of Lambda has off-diagonal entries, a term in
+    1/s_k.  The second term rules out an inverse-gamma full conditional
+    under any prior, so v_k is updated by a random walk on log v_k; the
+    target carries the Jacobian v_k.  With R = I the target reduces to the
+    univariate normal-variance posterior (an exact inverse-gamma draw is then
+    available, and the callers use it).
+
+    ``n_steps`` random-walk steps are taken (each a valid MH step for the
+    same target).  Returns (vv_new, acceptance rate over the steps).
+    """
+    n = X_c.shape[0]
+    Lam = np.linalg.inv(R)
+
+    def _log_target(v: np.ndarray) -> float:
+        vk = float(v[k])
+        if vk <= 0.0:
+            return -np.inf
+        Y = X_c / np.sqrt(v)[None, :]
+        quad = float(np.sum((Y @ Lam) * Y))
+        return (-0.5 * n * math.log(vk) - 0.5 * quad
+                + _log_variance_hyperprior(vk, vprior) + math.log(vk))
+
+    cur = np.array(vv, dtype=np.float64, copy=True)
+    lp_cur = _log_target(cur)
+    n_acc = 0
+    for _ in range(n_steps):
+        prop = cur.copy()
+        prop[k] = cur[k] * math.exp(step_size * rng.standard_normal())
+        lp_prop = _log_target(prop)
+        if math.log(max(rng.uniform(), 1e-300)) < lp_prop - lp_cur:
+            cur, lp_cur = prop, lp_prop
+            n_acc += 1
+    return cur, n_acc / n_steps
 
 
 def _log_invgamma_density(x: float, alpha: float, beta: float) -> float:

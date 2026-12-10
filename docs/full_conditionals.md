@@ -344,6 +344,12 @@ $$\boxed{\sigma^{2}_{r} \mid \theta_{\cdot r} \sim \mathrm{InvGamma}\!\left(\alp
 
 Implemented in `gibbs_samplers.gibbs_sigma2()`. The default hyperprior is $\mathrm{InvGamma}(1, 1)$. This draw runs only on dimensions whose variance is estimated (Rasch-type dimensions by default, §1.4); a fixed variance is used as given, and a HalfNormal prior on $\sigma_r$ switches to MH (§4).
 
+**Only for an uncorrelated dimension.** The box is the full conditional only when the dimension is uncorrelated with the others. With $\Sigma = DRD$ and row $d$ of $R$ not zero off the diagonal, $\theta_p \sim \mathcal{N}_D(0, DRD)$ gives
+
+$$p(\sigma^2_d \mid \theta, R, \sigma^2_{-d}) \;\propto\; (\sigma^2_d)^{-P/2} \exp\!\Big(-\tfrac{1}{2}\sum_p y_p^\top R^{-1} y_p\Big)\, p(\sigma^2_d), \qquad y_p = D^{-1}\theta_p .$$
+
+In $s_d = \sigma_d$ the exponent has a term in $1/s_d^2$ (from $(R^{-1})_{dd}$) and a term in $1/s_d$ (from the off-diagonal entries of row $d$ of $R^{-1}$). The second rules out an inverse-gamma form under any prior: the other dimensions carry information about $\sigma^2_d$ through $R$. The box above is then the posterior given $\theta_{\cdot d}$ alone, and drawing from it is not a Gibbs step. Such dimensions (an estimated, non-InverseWishart correlation, the default for $D \ge 2$; or a fixed non-zero one) are updated by MH on $\log \sigma^2_d$ with the target above, plus the Jacobian $\sigma^2_d$ (`_mh_dr_variance`, adaptation key `sigma2_mh_{d}`; `log_sigma_{d}` under a HalfNormal prior). Before this was fixed, the box was used for every dimension.
+
 ------------------------------------------------------------------------
 
 ### 2.8 $\tau^{2}$ — item-difficulty variance, InvGamma prior
@@ -355,6 +361,8 @@ The package implements one $\tau^{2}$ per **b-sharing group** $g$ (a set of node
 $$\boxed{\tau^{2}_{g} \mid b_{g} \sim \mathrm{InvGamma}\!\left(\alpha_{0}^{\tau} + \frac{I_{g}}{2},\; \beta_{0}^{\tau} + \frac{1}{2}\sum_{i \in g}(b_{i} - \mu_b)^{2}\right).}$$
 
 This is the same InvGamma template from §1.3 with the $I_{g}$ item difficulties in group $g$ playing the role of the $P$ person traits. Implemented in `gibbs_samplers.gibbs_b_variance()`.
+
+A b-group in a b-correlation group (LKJ, or a fixed non-zero correlation) is the exception, for the reason given in §2.7: with $b_i - \mu \sim \mathcal{N}_G(0, D R_b D)$ across the correlation group, its variance is updated by MH on $\log \tau^2_g$ with that density (`_mh_dr_variance`, adaptation key `b.variance_mh_{g}`).
 
 **The pooled-τ² formula** (one value across all $I \times R$ difficulties) is the special case where all nodes are in one group:
 
@@ -368,7 +376,7 @@ The per-group formula reduces to this when $g$ contains all items across all nod
 
 When traits are independent (`FixedCorrelation(rho=0)`; the default is `LKJPrior(eta=1)`), $\Sigma = \mathrm{diag}(\sigma^{2}_{1}, \ldots, \sigma^{2}_{D})$. There is no joint update. Each estimated $\sigma^{2}_{d}$ is updated independently via §2.7, and `gibbs_theta_correlated` takes its elementwise path.
 
-With an estimated correlation there are two priors. The default separation strategy $\Sigma = DRD$ keeps the variances (InvGamma, §2.7) and the correlation matrix (LKJ, MH, §3.3) factored. An `InverseWishartPrior` on `theta.correlation` instead draws each block's full covariance in one conjugate step (§2.14); its prior on variances and correlations is entangled, so it is opt-in.
+With an estimated correlation there are two priors. The default separation strategy $\Sigma = DRD$ keeps the priors on the variances and on the correlation matrix (LKJ, MH, §3.3) factored; given $R$, each variance is then updated by MH (§2.7), since its full conditional is no longer inverse-gamma. An `InverseWishartPrior` on `theta.correlation` instead draws each block's full covariance in one conjugate step (§2.14); its prior on variances and correlations is entangled, so it is opt-in.
 
 ### 2.10 $\tau_{i,k}$ — GRM thresholds, Normal prior
 
@@ -621,7 +629,7 @@ $$\boxed{\Sigma \mid x_{1:N} \sim \mathrm{InvWishart}(\Psi_0 + S,\; \nu_0 + N).}
 
 One `scipy.stats.invwishart.rvs()` call per iteration — no MH, no tuning.
 
-**Trade-off vs the DRD separation.** When $\Sigma = DRD$ (diagonal $D$, correlation matrix $R$), the InvGamma Gibbs steps for each variance $\sigma^2_d$ and the MH step for $R$ are separate. The InvWishart replaces both with a single draw. The cost is that the prior on variances and the prior on correlations are entangled: shrinking correlations toward zero also affects the variance estimates. For this reason the DRD approach is the default and InvWishart is opt-in.
+**Trade-off vs the DRD separation.** When $\Sigma = DRD$ (diagonal $D$, correlation matrix $R$), each variance $\sigma^2_d$ (MH given $R$, §2.7) and the correlation matrix $R$ (MH) are updated separately. The InvWishart replaces both with a single draw. The cost is that the prior on variances and the prior on correlations are entangled: shrinking correlations toward zero also affects the variance estimates. For this reason the DRD approach is the default and InvWishart is opt-in.
 
 Implemented in `gibbs_samplers.gibbs_Sigma_invwishart()`.
 
@@ -980,9 +988,11 @@ Defaults are marked (default). "Gibbs" means an exact draw from the full conditi
 | $b_{ir}$, probit nodes | $\mathcal{N}(\mu_b, \tau^2)$ (default $\mu_b=0$) | Normal (weighted) | Gibbs | 2.2, 2.4 |
 | $b$ of a group with a logit/GPCM member; GPCM steps | same | none | MH per item | 3.4–3.5 |
 | $\tau_{i,k}$ (GRM thresholds) | $\mathcal{N}(\mu_0, \tau^2)$, ordered | prior truncated to $(L_k, U_k)$, after a Cowles step | Gibbs (+ MH move) | 2.10, 5.1 |
-| $\sigma^{2}_{d}$ | InvGamma(1, 1) on dimensions with a slope-free node; fixed at 1 where every node has free slopes (default) | Inverse-Gamma | Gibbs | 1.4, 2.7 |
+| $\sigma^{2}_{d}$, uncorrelated dimension | InvGamma(1, 1) on dimensions with a slope-free node; fixed at 1 where every node has free slopes (default) | Inverse-Gamma | Gibbs | 1.4, 2.7 |
+| $\sigma^{2}_{d}$, correlated dimension ($\Sigma = DRD$, $R \ne I$) | same | none ($R$ enters) | MH on $\log \sigma^2_d$ | 2.7 |
 | $\sigma_{d}$ (opt-in) | HalfNormal$(0, s)$ on the SD | none | MH on $\log\sigma$ | 4 |
 | $\tau^{2}_{g}$ (per b-group), and β/κ/γ variances | InvGamma(1, 1) (default) | Inverse-Gamma | Gibbs | 2.8, 4a |
+| $\tau^{2}_{g}$ of a b-group in a b-correlation group (LKJ or fixed $R_b \ne I$) | same | none ($R_b$ enters) | MH on $\log \tau^2_g$ | 2.8 |
 | $a_{ir}$, probit 2PL/3PL | TruncNormal$(1, 0.5)$ on $(0,\infty)$ (default) | Truncated Normal | Gibbs | 3.1a |
 | $a_{r}$, one slope per node (`common_discrimination`) | same | Truncated Normal, pooled over all cells | Gibbs | 3.1a |
 | $a_{ir}$, probit, LogNormal prior | LogNormal$(\mu_a, \sigma_a^2)$ | none | MH on $\log a$ | 3.1 |

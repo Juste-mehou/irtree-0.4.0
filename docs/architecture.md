@@ -1104,7 +1104,7 @@ The stages, in order:
 4.  **θ**: Gibbs (§9.5), or person-wise MH on dimensions with a
     logit/GPCM/custom node.
 5.  **Location move** (§3.9).
-6.  **σ²** (`gibbs_sigma2`, `_mh_sigma2_halfnormal`, or fixed); θ
+6.  **σ²** (`gibbs_sigma2`, `_mh_sigma2_halfnormal`, or fixed; `_mh_dr_variance` on correlated dimensions); θ
     correlation per block (Inverse-Wishart Gibbs, or LKJ via
     `_mh_rho_fisher_z` / `_mh_correlation_vine`); b-group variances.
 7.  **b-correlation groups**, then Σ_b.
