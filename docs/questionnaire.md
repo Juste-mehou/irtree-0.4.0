@@ -42,7 +42,9 @@ the required questions on its path are answered.
 
 ## Order of asking
 
-IDs are stable, but the order differs from the numbering in three places: the
+IDs are stable, but the order differs from the numbering in four places: in
+long-table mode Q1.4.table (the table) comes before the id-column questions of
+Q1.2, so they can show the table's columns; the
 covariate questions of Section 2 come **after** Section 4, because a covariate on
 a shared parameter must be declared identically on every node that shares it;
 Q4.4 (pooling γ) comes after them, because it needs the person×item
@@ -74,6 +76,28 @@ family carries the index in brackets: `Q2.1[2]`, `Q1.7[X]`, `Q3.2.mean[b]`,
 `Q3.3b[theta]`. An answer is kept only while its question is still asked and the
 answer is still valid, and changing the tree clears the answers of Sections 2–4.
 
+**Examples built from the user's own answers and data.** A question that takes
+typed input (or whose answer the data can suggest) shows a sample answer,
+written exactly as it would be typed, with a note saying where it comes from
+(`examples.py`). They are tailored where the context allows it:
+
+| Question | The example comes from |
+|---|---|
+| Q0.3a, Q1.2.categories_start, Q1.5.responses | the codes found in the responses table: the run of consecutive codes is the categories, its first code is the starting code, any other code is a likely missing code |
+| Q0.3b–Q0.3e | K and R: K − 1 binary nodes, outcomes whose (m − 1) add up to K − 1, a linear mapping matrix that the package accepts, a trait numbering |
+| Q1.2.table, Q1.3, Q1.4.table | the tables supplied to `wizard(tables=...)`, else the CSV/TSV files in the working folder or its `data/` folder |
+| Q1.2.person_id, .item_id, .response_col, .item_columns | the columns of that table |
+| Q1.4.roles | each column of the long table by what it is constant within: persons (X), items (Q), neither (W) |
+| Q1.5.covariates, Q1.6, Q1.7.columns | the covariate values (common missing codes found), their types (`C()` for text or 3–5-level columns) and which columns are continuous |
+| Q2.2b.counts | the outcomes observed per item at that node: items with only two are guessed binary |
+| Q4.1–Q4.4, Q3.3b | node numbers that can really be grouped (same outcomes, per-item slopes, same person x item columns, one node per sharing group), preferring nodes that share a trait |
+| Q3.2 hyperparameters, Q5.1, Q5.2a, Q5.2b, Q5.5 | the other answers: InvGamma β for a prior mean of 1 given α, the largest thinning the iterations allow, a longer run when MH nodes are present |
+
+Every example marked literal is an answer the form accepts (tested on random
+paths); an example that may not apply as typed (a file name when no file was
+found) is marked as an illustration. Lists accept the `value*count` shorthand:
+`2*5, 3*3` is five 2s then three 3s.
+
 ## What changed from the Week 7 draft
 
 | ID | Change | Why (from the code) |
@@ -96,7 +120,7 @@ answer is still valid, and changing the tree clears the answers of Sections 2–
 
 ## What changed since 0.4.0
 
-Package changes merged between 2026-10-25 and 2026-12-04 (see `CHANGELOG.md`,
+Package changes merged between 2026-10-25 and 2026-12-10 (see `CHANGELOG.md`,
 Unreleased).
 
 | ID | Change | Why (from the code) |
@@ -108,6 +132,8 @@ Unreleased).
 | Section 3 | A GRM with slopes counts as a node with free slopes (σ² = 1 rule) and can enter an a-correlation block | Priors and constraints test `has_discrimination` |
 | Q4.1–Q4.2 | A GRM with slopes can share slopes; sharing or correlating its slopes, or sharing its thresholds, moves a polytomous GRM to the MH path | `Constraints` validation; run-local routing in `mcmc_sampler` |
 | Q6.2 | Diagnostic tables and posterior draws added to the outputs | `fit.diagnostics()`, `fit.draws()` |
+| Q3.1–Q3.2 | An estimated slope variance offered at every node with per-item slopes (probit 3PL, shared probit groups, LogNormal family included) | #19 fixed the sampler paths that rejected them |
+| Q3.2 | θ and b-group variances in a correlation block are updated by MH, not Gibbs; labels say so | #20 (`_mh_dr_variance`): the conditional is no longer InvGamma once the dimension is correlated |
 
 ------------------------------------------------------------------------
 
@@ -339,7 +365,9 @@ Section 4.
 
 - **Description:** Probit models are sampled mostly by exact Gibbs draws (fast,
   little tuning); logit models by Metropolis-Hastings (MH). The link is a
-  per-node choice. The Update column says which; it is information, not a
+  per-node choice. The Update column is about the item parameters; θ variances
+  and the variances of b-groups are drawn exactly unless the traits or groups
+  are correlated (then MH, see Q3.2). The Update column says which; it is information, not a
   question.
 - **Type:** single
 - **Options** (filtered by node r's number of outcomes):
@@ -353,7 +381,7 @@ Section 4.
   | 2PL, logit | 2 | `LogitTwoPLNode` (`"logit-2pl"`) | MH |
   | 3PL, logit | 2 | `LogitThreePLNode` (`"logit-3pl"`) | MH |
   | GRM (graded response, a = 1), probit | ≥ 2 | `GRMNode` (`"grm"`) | Gibbs; thresholds of polytomous items by a Cowles (MH) step |
-  | GRM with slopes, probit | ≥ 2 | `GRMNode(discrimination=True)` (`"grm"`, `discrimination=True`) | Binary items as a probit 2PL (Gibbs). Polytomous: θ and coefficients by Gibbs, slopes and thresholds by MH; the whole node by MH when its items are mixed or its slopes or thresholds are shared or correlated across nodes (Section 4, Q3.3) |
+  | GRM with slopes, probit | ≥ 2 | `GRMNode(discrimination=True)` (`"grm"`, `discrimination=True`) | Binary items as a probit 2PL (Gibbs). Polytomous: θ and coefficients drawn exactly, slopes and thresholds by MH; the whole node by MH when its items are mixed or its slopes or thresholds are shared or correlated across nodes (Section 4, Q3.3) |
   | GRM (a = 1), logit | ≥ 2 | `GRMNode(link="logit")` (`"logit-grm"`) | MH |
   | GRM with slopes, logit | ≥ 2 | `GRMNode(link="logit", discrimination=True)` (`"logit-grm"`, `discrimination=True`) | MH |
   | GPCM (generalized partial credit), logit | ≥ 2 | `GPCMNode` (`"gpcm"`) | MH |
@@ -449,12 +477,11 @@ else, so a form answer can never run a different model than it says.
   - mixed nodes only: b of the binary items (`"b.binary"`) and thresholds of
     the polytomous items (`"b.poly"`)
   - a: slopes
-  - a variance (estimate the spread of slopes), offered only at nodes where
-    the sampler supports it: not a node with one common slope, not a probit
-    3PL node with its own slopes, and not a slope-sharing group whose members
-    are all probit and include a probit 2PL (a binary GRM with slopes counts as
-    one); those combinations pass `priors.set(force=True)` and the constraint
-    checks but fail inside the sampler
+  - a variance (estimate the spread of slopes), offered at every node with
+    per-item slopes (probit or logit, 3PL, shared slope groups, under a
+    TruncNormal or a LogNormal slope prior). Not at a node with one common
+    slope: there is one slope, so no spread to estimate, and the package
+    rejects it
   - c: guessing (3PL)
   - θ variance
   - β, κ, γ: covariate coefficients
@@ -467,19 +494,18 @@ else, so a form answer can never run a different model than it says.
 
 - **Description:** A distribution in the variance slot means "estimate this
   variance with that prior". When both a and its variance are changed they
-  share one scope question (a's), and the slope family is TruncNormal (a
-  LogNormal with an estimated variance is not supported at probit nodes).
-  "All nodes" is offered for the a variance only when every node with slopes
-  can take it.
+  share one scope question (a's); with a LogNormal family the variance is the
+  variance of log a. "All nodes" is offered for the a variance only when every
+  node with slopes has per-item slopes.
 - **Type:** scope (all nodes, or one node r) + family + hyperparameters
 - **Options:**
 
   | Parameter | Allowed priors | Update |
   |---|---|---|
-  | b, thresholds/steps, β, κ, γ | `NormalPrior(mean, variance)` without bounds; mean any value; variance a number or `InvGammaPrior(α, β)` | Gibbs |
-  | θ variance | a number (fixed), `InvGammaPrior(α, β)` (Gibbs) or `HalfNormalPrior(scale)` on the SD (MH); θ's mean stays 0 | — |
+  | b, thresholds/steps, β, κ, γ | `NormalPrior(mean, variance)` without bounds; mean any value; variance a number or `InvGammaPrior(α, β)` | Gibbs; an estimated b variance is an exact InvGamma draw, or MH when its b-group is in a correlation block (Q3.3) |
+  | θ variance | a number (fixed), `InvGammaPrior(α, β)` or `HalfNormalPrior(scale)` on the SD; θ's mean stays 0 | InvGamma: exact draw when the trait is uncorrelated, MH on log σ² with the full multivariate density when it is in a correlation block (the default with two or more traits, since #20). HalfNormal: MH |
   | a | `TruncNormalPrior(mean, variance, lower=0)` (Gibbs) · `LogNormalPrior(mean, variance)` without bounds (MH); at a polytomous GRM with slopes, a is moved by MH under either prior | — |
-  | a variance | `InvGammaPrior` or `HalfNormalPrior` in the slope prior's variance slot, with `force=True` (MH; not with one slope per node) | MH |
+  | a variance | `InvGammaPrior` or `HalfNormalPrior` in the slope prior's variance slot, with `force=True` (not with one slope per node) | MH |
   | c | `BetaPrior(α, β)` | Gibbs (probit), MH (logit) |
   | missing X/Q/W | `NormalPrior(mean, variance)` with a fixed variance | Gibbs, or MH where a logit node uses it |
 
@@ -539,7 +565,7 @@ else, so a form answer can never run a different model than it says.
   |---|---|---|
   | `FixedCorrelation(rho=scalar or G×G matrix)` | any | fixed |
   | `LKJPrior(eta)` | any | MH (Fisher-z for G = 2, vine for G > 2) |
-  | `InverseWishartPrior(scale, df)` | any | exact Gibbs (variances read from Σ) |
+  | `InverseWishartPrior(scale, df)` | any | exact Gibbs (variances read from Σ; the only way to keep exact variance draws in a correlation block) |
   | `NormalPrior(mean, variance, lower=-1, upper=1)` | 2 only | MH (Fisher-z) |
   | `BetaPrior(alpha, beta, lower=-1, upper=1)` | 2 only | MH (Fisher-z) |
 
@@ -791,9 +817,10 @@ fits the tree, confirms the review, and fits the compiled program with a short
 run. `tests/test_questionnaire.py` runs 12 paths on every commit;
 `tests/test_questionnaire_paths.py` (slow) runs 588 more. All of them fit.
 
-Three combinations that the package's own checks accept but its sampler rejects
-were found this way, and the form no longer offers them (see Q3.1 and Q3.2):
-an estimated slope variance at a probit 3PL node with its own slopes, in a
-slope-sharing group of probit nodes that includes a probit 2PL (or a binary GRM
-with slopes, which is the same model), and with a LogNormal slope prior at a
-probit node.
+Three combinations that the package's own checks accepted but its sampler
+rejected were found this way: an estimated slope variance at a probit 3PL node
+with its own slopes, in a slope-sharing group of probit nodes that includes a
+probit 2PL (or a binary GRM with slopes, which is the same model), and with a
+LogNormal slope prior at a probit node. The form first stopped offering them;
+the package fixed all three (#19), and the form offers them again. The same
+tests check that every literal example (see Implementation) is accepted.

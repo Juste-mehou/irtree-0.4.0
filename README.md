@@ -117,6 +117,18 @@ print(result.code)        # the program, one block per section
 fit = result.fit()        # run it
 ```
 
+Each question that takes typed input shows an example built from your own
+tree and data (your tables and their columns, the response codes found in
+them, the node numbers that can really be grouped), typed exactly as you
+would type it:
+
+```text
+[Q1.2.categories_start] Which code is your first response category?
+   1. 1 (codes 1..K)
+   2. 0 (codes 0..K-1)
+   e.g. 0    (the categories in 'responses' run from 0 to 2)
+```
+
 Type `?` at any question for an explanation, `back` to change the previous
 answer, and `exit` to stop; calling `irtree.wizard()` again resumes.
 

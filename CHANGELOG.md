@@ -19,6 +19,14 @@ All notable changes to `irtree` are documented here. The format follows
   program and `fit()`.
 - Tests: 12 random complete forms per commit and 588 in the slow suite must
   each be refused at review or fit.
+- Questionnaire examples (`irtree.questionnaire.examples`): each question that
+  takes typed input shows a sample answer built from the user's answers and
+  data (supplied tables or CSV files nearby, their columns, the response codes
+  and likely missing codes found in them, the roles of long-table columns, the
+  items observed binary at a mixed node, node numbers that can be grouped,
+  hyperparameters that match the other answers). Every literal example is an
+  accepted answer (tested on the random paths). Number lists accept the
+  `value*count` shorthand (`2*5, 3*3`).
 - `IRTree` model object and `node()` helper (`irtree.model`): one object holds
   the tree, data, node models, priors, sharing and correlation blocks, with one
   chainable method per part (`.tree`, `.data`, `.nodes`, `.prior`/`.priors`,
@@ -49,6 +57,12 @@ All notable changes to `irtree` are documented here. The format follows
   NumPy array [chains, draws, parameters].
 
 ### Changed
+- Questionnaire: an estimated slope variance is offered again at probit 3PL
+  nodes, in shared slope groups of probit nodes and with a LogNormal slope
+  prior (the sampler paths that rejected them were fixed); only nodes with one
+  common slope are excluded. The update labels now say that a θ variance, or
+  a b-group variance, is an exact InvGamma draw only when it is uncorrelated
+  and MH inside a correlation block.
 - **Breaking: `categories_start` has no default** in `expand_data`,
   `load_data` and `irtree_fit` (when it receives a raw matrix); a call without
   it raises a `TypeError` that explains the choice (1 for codes 1..K, 0 for

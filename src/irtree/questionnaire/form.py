@@ -61,6 +61,22 @@ class Ctx:
         val = self._v.get(key, default)
         return default if val is REQUIRED else val
 
+    # -- tables (for examples) -------------------------------------------------
+    @property
+    def tables(self) -> dict:
+        """The tables the user supplied, by name."""
+        return self._f.tables
+
+    def table(self, name):
+        """A supplied table or a CSV/TSV file as a DataFrame, or None."""
+        return self._f._table(name)
+
+    def columns(self, name) -> list[str]:
+        return self._f._columns(name)
+
+    def cached(self, key, make):
+        return self._f._cached(key, make)
+
     # -- the tree -----------------------------------------------------------
     @property
     def plain_spec(self):
@@ -164,6 +180,15 @@ class Ctx:
                 self.v("Q1.2.response_col", "response")}
         return [c for c in cols if c not in skip]
 
+    def covariate_matrix(self, kind: str):
+        """(names, rows x columns array) of the unscaled covariates of a kind, or None."""
+        got = self._load(scaling=False)
+        d = got["data"] if got else None
+        arr = getattr(d, kind, None) if d is not None else None
+        if arr is None:
+            return None
+        return list(getattr(d, f"{kind}_names") or []), arr.reshape(-1, arr.shape[-1])
+
     @property
     def n_items(self) -> int:
         return int(self.data.n_items) if self.data is not None else 0
@@ -232,32 +257,6 @@ class Ctx:
             return []
         return list(self.v(f"Q2.3a.{kind}[{src}]") or [])
 
-    def _slope_variance_ok(self, r: int) -> bool:
-        """Whether the sampler supports an estimated slope variance at node r.
-
-        Found by running every combination: a probit 3PL node with its own
-        slopes, and a slope-sharing group whose members are all probit and
-        include a 2PL, take the variance as a fixed number in the sampler and
-        fail; every other node with per-item slopes works (a logit member
-        moves a shared group to MH; correlated slopes are fine).
-        """
-        group = next((g for g in self.share_groups("Q4.2") if r in g), None)
-        if group is None:
-            return self.model(r) != "3pl"
-        kinds = {self._probit_slope_kind(q) for q in group}
-        return not (kinds <= {"2pl", "3pl"} and "2pl" in kinds)
-
-    def _probit_slope_kind(self, r: int) -> str | None:
-        """'2pl' / '3pl' for probit nodes whose slopes take the Gibbs path, else None.
-
-        A binary probit GRM with slopes is the probit 2PL (2PNO) and takes the
-        same path; a polytomous one is moved to MH when its slopes are shared.
-        """
-        m = self.model(r)
-        if m == "grm-slopes" and self.outcomes(r) == 2 and not self.is_mixed(r):
-            return "2pl"
-        return m if m in ("2pl", "3pl") else None
-
     def nodes_with(self, p: str) -> list[int]:
         rs = range(1, self.R + 1)
         if p in ("theta", "b"):
@@ -266,8 +265,8 @@ class Ctx:
             return [r for r in rs if self.is_mixed(r)]
         if p == "a":
             return [r for r in rs if self.has_slopes(r)]
-        if p == "a.variance":
-            return [r for r in self.per_item_slope_nodes() if self._slope_variance_ok(r)]
+        if p == "a.variance":       # not a node with one common slope (the sampler rejects it)
+            return self.per_item_slope_nodes()
         if p == "c":
             return [r for r in rs if self.model(r) in ("3pl", "logit-3pl")]
         kind = {"beta": "X", "kappa": "Q", "gamma": "W"}.get(p)
@@ -404,6 +403,24 @@ class Form:
             self._cache[key] = make()
         return self._cache[key]
 
+    def _table(self, table):
+        """A supplied or CSV/TSV table as a DataFrame (cached), or None."""
+        if table is None:
+            return None
+        if table in self.tables:
+            return self.tables[table]
+        if not os.path.isfile(table):
+            return None
+
+        def read():
+            import pandas as pd
+            sep = "\t" if str(table).endswith((".tsv", ".tab")) else ","
+            try:
+                return pd.read_csv(table, sep=sep)
+            except Exception:
+                return None
+        return self._cached(("table", table, os.path.getmtime(table)), read)
+
     def _columns(self, table) -> list[str]:
         if table is None:
             return []
@@ -435,6 +452,9 @@ class Form:
             key = q.key(idx)
             default = q.default_for(ctx, idx)
             inst = Instance(q, idx, key, self._prompt(q, ctx, idx), q.options_for(ctx, idx), default)
+            if q.example is not None:               # built only when an interface shows it
+                snap, opts = dict(values), inst.options
+                inst.example_source = lambda: q.example_for(Ctx(self, snap), idx, opts)
             if key in self.answers:
                 inst.value, inst.answered = self.answers[key], True
             else:
@@ -691,9 +711,9 @@ def _rules(v: dict, ctx: Ctx) -> list[Problem]:
         bad = [r for r in nodes if ctx.has_slopes(r) and r not in ctx.nodes_with("a.variance")]
         if bad:
             out.append(Problem("error", scope_key,
-                               f"node(s) {bad} cannot take an estimated slope variance (one common slope, a "
-                               f"probit 3PL node, or a probit 2PL sharing slopes with probit nodes only); apply "
-                               f"it to another node, or give the a prior a fixed variance."))
+                               f"node(s) {bad} have one slope for the whole node, so there is no spread "
+                               f"of slopes to estimate there; apply the a variance to a node with per-item "
+                               f"slopes, or give the a prior a fixed variance."))
 
     if v.get("Q3.0") is False and "theta" in (v.get("Q3.1") or []):
         scope = v.get("Q3.2.scope[theta]", "all")
