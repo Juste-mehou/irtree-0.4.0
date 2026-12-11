@@ -59,18 +59,26 @@ class AnswerError(ValueError):
 class Example:
     """A sample answer built from the user's own tree and data.
 
-    ``text`` is typed as is; ``note`` says where it comes from.  ``literal``
-    is False for an illustration that may not apply as typed (a file name
-    when no file was found); every literal example is an answer the form
-    accepts.
+    ``text`` is typed as is; ``note`` says where it comes from; ``display``
+    is an optional multi-line rendering (a mapping matrix laid out as a
+    table).  ``literal`` is False for an illustration that may not apply as
+    typed (a file name when no file was found); every literal example is an
+    answer the form accepts.  Where an example is shown is up to each
+    interface (the text wizard: under the question if it fits on one line,
+    otherwise on ``?``).
     """
 
     text: str
     note: str = ""
     literal: bool = True
+    display: str = ""
 
     def __str__(self) -> str:
         return f"{self.text}    ({self.note})" if self.note else self.text
+
+    @property
+    def one_line(self) -> bool:
+        return not self.display and "\n" not in str(self)
 
 
 @dataclass(frozen=True)

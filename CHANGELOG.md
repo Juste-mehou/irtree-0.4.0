@@ -19,14 +19,22 @@ All notable changes to `irtree` are documented here. The format follows
   program and `fit()`.
 - Tests: 12 random complete forms per commit and 588 in the slow suite must
   each be refused at review or fit.
-- Questionnaire examples (`irtree.questionnaire.examples`): each question that
-  takes typed input shows a sample answer built from the user's answers and
-  data (supplied tables or CSV files nearby, their columns, the response codes
-  and likely missing codes found in them, the roles of long-table columns, the
-  items observed binary at a mixed node, node numbers that can be grouped,
-  hyperparameters that match the other answers). Every literal example is an
-  accepted answer (tested on the random paths). Number lists accept the
-  `value*count` shorthand (`2*5, 3*3`).
+- Questionnaire examples (`irtree.questionnaire.examples`): sample answers
+  built from the user's answers and data (supplied tables or CSV files
+  nearby, their columns, the response codes and likely missing codes found in
+  them, the roles of long-table columns, the items observed binary at a mixed
+  node, node numbers that can be grouped, the tree shapes that fit K and the
+  outcomes per node, laid out as a matrix, hyperparameters that match the
+  other answers). Every literal example is an accepted answer (tested on the
+  random paths). The text wizard shows an example under the question only if
+  it fits on one line and is not the default; otherwise on `?`. Number lists
+  accept the `value*count` shorthand (`2*5, 3*3`).
+- Text wizard sessions: resuming a finished session opens the review, where
+  `goto` changes any answer; the resume menu and a `forget` command delete
+  the saved answers; `goto` takes a `summary` line number or an id asked per
+  node; `back` works across a resume; a session needs again only the supplied
+  tables its answers use, and a missing one stops the wizard instead of
+  starting over on top of the saved answers.
 - `IRTree` model object and `node()` helper (`irtree.model`): one object holds
   the tree, data, node models, priors, sharing and correlation blocks, with one
   chainable method per part (`.tree`, `.data`, `.nodes`, `.prior`/`.priors`,

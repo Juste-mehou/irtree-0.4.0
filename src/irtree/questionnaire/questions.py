@@ -327,8 +327,9 @@ QUESTIONS: list[Question] = [
     Question("Q0.3d", 0, "Build the mapping matrix", "matrix",
              description="One row per observed category, one column per node. A cell is the outcome "
                          "produced at that node on the path to that category, or '-' if the path never "
-                         "reaches the node. Example (3 categories, 2 nodes): no = 0 -; perhaps = 1 0; "
-                         "yes = 1 1.",
+                         "reaches the node. Type the rows in category order, separated by ';', with the "
+                         "cells separated by spaces. A node may sit on one branch (a chain) or on several "
+                         "(e.g. extremity on both sides of direction).",
              asked=lambda c, i: _custom(c, i) and c.v("Q0.3a") is not None and c.v("Q0.3b") is not None,
              check=_check_matrix, maps_to="IRTreeSpec(mapping=M)"),
     Question("Q0.3e", 0, "Do any nodes share a latent trait? Give each node a trait number.", "int_list", lo=1,

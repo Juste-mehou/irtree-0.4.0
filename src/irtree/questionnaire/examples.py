@@ -8,12 +8,16 @@ node numbers that can really be grouped, the number of items.  Interfaces
 show it as ``e.g. <text>    (<note>)``; the text is typed exactly as shown.
 
 Each function takes ``(ctx, idx, options)`` and returns an ``Example`` or
-None (no example says nothing useful there).  Every example marked literal is
+None.  A question gets an example only if it can be built from the user's
+data or other answers, or shows a format that is not obvious (a matrix,
+groups, lists); an example that would only repeat the listed choices is not
+written.  Every example marked literal is
 an answer the form accepts; the test ``test_examples_are_accepted`` walks
 random paths and checks that.
 """
 from __future__ import annotations
 
+import math
 import os
 
 from irtree.questionnaire.schema import Example
@@ -150,14 +154,6 @@ def _rle(values: list[int]) -> str:
     return ", ".join(parts)
 
 
-def _first_options(n: int, note: str = ""):
-    def ex(ctx, idx, options):
-        if len(options) < 2:
-            return None
-        return Example(", ".join(str(o.key) for o in options[:n]), note)
-    return ex
-
-
 def _pair_by_trait(ctx, nodes: list[int]) -> list[int]:
     """Two of the nodes, preferring two that share a trait."""
     for r in nodes:
@@ -173,7 +169,7 @@ def _pair_by_trait(ctx, nodes: list[int]) -> list[int]:
 def _k_from_data(ctx, idx, options):
     got = _response_codes(ctx)
     if got is None:
-        return Example("3", "e.g. no / perhaps / yes")
+        return Example("3", "no / perhaps / yes")
     name, codes = got
     if isinstance(codes[0], str):
         return Example(str(len(codes)), f"{name!r} has the text answers {_fmt(codes, 8)}; recode them "
@@ -187,47 +183,117 @@ def _k_from_data(ctx, idx, options):
     return Example(str(len(run)), f"{name!r} uses the codes {_fmt(run, 8)}{extra}")
 
 
+# Tree shapes the package accepts, tried in this order for a given K and
+# outcomes per node.  A node may sit on one branch only (a chain) or on
+# several branches (midpoint-first and crossed trees), so the outcome counts
+# alone do not fix K.
+def _crossed_rows(outs: list[int]) -> list[list[int]]:
+    """Every node on every path; the first node's lowest outcome lists the rest
+    in reverse, so the rows run like a rating scale (extreme, ..., extreme)."""
+    rest = [[]]
+    for m in outs[1:]:
+        rest = [r + [o] for r in rest for o in range(m)]
+    rows = []
+    for o in range(outs[0]):
+        rows += [[o] + r for r in (rest[::-1] if o == 0 else rest)]
+    return rows
+
+
+def _designs(K: int, outs: list[int]) -> list[tuple[str, str, list, tuple]]:
+    """(name, how it works, mapping rows, node names) of each shape that fits."""
+    R, found = len(outs), []
+    if sum(m - 1 for m in outs) == K - 1:
+        rows = []
+        for r, m in enumerate(outs):
+            for o in (range(m) if r == R - 1 else range(m - 1)):
+                rows.append([outs[q] - 1 for q in range(r)] + [o] + [None] * (R - r - 1))
+        names = {2: ("engagement", "accuracy")}.get(R, tuple(f"step{r}" for r in range(1, R + 1)))
+        found.append(("a chain", "each node ends the response at its lower outcomes or passes it to "
+                                 "the next node", rows, names))
+    if R >= 2 and outs[0] == 2 and K == 1 + math.prod(outs[1:]):
+        rest = _crossed_rows(outs[1:])
+        half = len(rest) // 2
+        rows = [[0] + r for r in rest[:half]] + [[1] + [None] * (R - 1)] + [[0] + r for r in rest[half:]]
+        names = ("midpoint", "direction", "extremity") if outs == [2, 2, 2] else \
+            ("midpoint",) + tuple(f"node{r}" for r in range(2, R + 1))
+        found.append(("midpoint first" + (", then direction and extremity" if outs == [2, 2, 2] else ""),
+                      "node 1 picks the middle category; the other nodes apply on both sides of it",
+                      rows, names))
+    if R >= 2 and K == math.prod(outs):
+        names = ("direction", "extremity") if R == 2 else tuple(f"node{r}" for r in range(1, R + 1))
+        found.append(("crossed" + (": direction, then extremity" if R == 2 else ""),
+                      "every node applies on every path (node 2 on both sides of node 1)",
+                      _crossed_rows(outs), names))
+    return found
+
+
+def _typed(rows) -> str:
+    return "; ".join(" ".join("-" if c is None else str(c) for c in row) for row in rows)
+
+
+def _laid_out(rows, R: int) -> str:
+    head = "            " + "".join(f"node {r:<3}" for r in range(1, R + 1))
+    body = [f"category {k:<3}" + "".join(f"{'-' if c is None else c:^8}" for c in row)
+            for k, row in enumerate(rows, 1)]
+    return "\n".join(line.rstrip() for line in [head] + body)
+
+
 def _r_from_k(ctx, idx, options):
     K = ctx.v("Q0.3a")
-    if not K:
+    if not K or K < 2:
         return None
-    return Example(str(K - 1), f"{K} categories from binary nodes take {K - 1} nodes; "
-                               f"fewer if some nodes have 3+ outcomes")
+    if K == 2:
+        return Example("1", "one binary node")
+    options = [(K - 1, "a chain of binary nodes")]
+    if (K - 1) & (K - 2) == 0:                             # K - 1 a power of two
+        options.append(((K - 1).bit_length(), "midpoint, direction, extremity" if K == 5
+                        else "midpoint first, the rest crossed"))
+    if K & (K - 1) == 0:                                   # K a power of two
+        options.append((K.bit_length() - 1, "direction, then extremity" if K == 4 else "crossed binary nodes"))
+    options.sort(key=lambda o: o[0])
+    best = options[0]
+    others = "; ".join(f"{n}: {what}" for n, what in options[1:])
+    return Example(str(best[0]), f"{best[1]}" + (f"; or {others}" if others else ""))
 
 
 def _outcomes(ctx, idx, options):
     K, R = ctx.v("Q0.3a"), ctx.v("Q0.3b")
     if not K or not R:
         return None
-    last = K - R + 1                       # the outcomes minus one add up to K - 1
-    if last < 2:
-        return None
-    outs = [2] * (R - 1) + [last]
-    return Example(", ".join(map(str, outs)),
-                   f"in a tree, (outcomes - 1) summed over the nodes is K - 1 = {K - 1}")
-
-
-def _linear_matrix(K: int, outs: list[int]):
-    """Each node ends at its lower outcomes or passes on to the next node."""
-    R = len(outs)
-    if sum(m - 1 for m in outs) != K - 1:
-        return None
-    rows = []
-    for r, m in enumerate(outs):
-        stop = range(m) if r == R - 1 else range(m - 1)
-        for o in stop:
-            rows.append([str(outs[q] - 1) for q in range(r)] + [str(o)] + ["-"] * (R - r - 1))
-    return "; ".join(" ".join(row) for row in rows)
+    if _designs(K, [2] * R):
+        name = _designs(K, [2] * R)[0][0]
+        return Example(", ".join(["2"] * R), f"all binary: {name}")
+    last = K - R + 1
+    if last >= 2:
+        return Example(", ".join(["2"] * (R - 1) + [str(last)]), f"a chain whose last node has {last} outcomes")
+    if R == 2 and K % 2 == 0:
+        return Example(f"2, {K // 2}", "node 2 crossed with node 1")
+    return None
 
 
 def _matrix(ctx, idx, options):
     K, R = ctx.v("Q0.3a"), ctx.v("Q0.3b")
-    outs = ctx.v("Q0.3c") or [2] * (R or 0)
-    text = _linear_matrix(K, list(outs)) if K and R else None
-    if text is None:
+    if not K or not R:
         return None
-    return Example(text, "a linear tree: rows are categories separated by ';', '-' = node not reached; "
-                         "change the paths to yours")
+    outs = list(ctx.v("Q0.3c") or [2] * R)
+    designs = _designs(K, outs)
+    if not designs:
+        return None
+    blocks = [f"{name}\n({how})\n{_laid_out(rows, R)}\ntyped: {_typed(rows)}" for name, how, rows, _ in designs[:2]]
+    shapes = f"{len(blocks)} tree shapes fit" if len(blocks) > 1 else "a tree shape that fits"
+    return Example(_typed(designs[0][2]), f"{shapes} {K} categories with outcomes {', '.join(map(str, outs))}",
+                   display="\n\n".join(blocks))
+
+
+def _design_names(ctx):
+    """Node names of the shape the answered matrix has, if it is one of ours."""
+    M, outs = ctx.v("Q0.3d"), ctx.v("Q0.3c") or [2] * (ctx.v("Q0.3b") or 0)
+    if not M:
+        return None
+    for _, _, rows, names in _designs(len(M), list(outs)):
+        if rows == M:
+            return names
+    return None
 
 
 def _traits(ctx, idx, options):
@@ -236,7 +302,7 @@ def _traits(ctx, idx, options):
         return None
     if R == 2:
         return Example("1, 1", "both nodes measure one trait")
-    return Example(", ".join(["1"] + ["2"] * (R - 1)), f"nodes 2-{R} share trait 2, as in an ERS tree")
+    return Example(", ".join(["1"] + ["2"] * (R - 1)), f"nodes 2-{R} share trait 2")
 
 
 _NODE_NAMES = {1: ["decision"], 2: ["engagement", "accuracy"], 3: ["midpoint", "direction", "extremity"]}
@@ -252,7 +318,8 @@ def _node_names(ctx, idx, options):
     R = ctx.R_planned
     if not R:
         return None
-    return Example(", ".join(_NODE_NAMES.get(R, [f"step{r}" for r in range(1, R + 1)])), "one name per node")
+    names = _design_names(ctx) or _NODE_NAMES.get(R, [f"step{r}" for r in range(1, R + 1)])
+    return Example(", ".join(names), "one name per node, in node order")
 
 
 def _category_names(ctx, idx, options):
@@ -523,21 +590,9 @@ def _share_gamma(ctx, idx, options):
     return Example(" ".join(map(str, groups[0][:2])), "they declare the same person x item columns")
 
 
-def _subset(ctx, idx, options):
-    if len(options) < 2:
-        return None
-    return Example(str(options[0].key), f"a subset; Enter keeps all {len(options)}")
-
-
 # ---------------------------------------------------------------------------
 # Section 3: priors and correlations
 # ---------------------------------------------------------------------------
-def _prior_params(ctx, idx, options):
-    keys = [o.key for o in options]
-    pick = [k for k in ("b", "a") if k in keys] if "a" in keys else [k for k in ("theta", "b") if k in keys]
-    return Example(", ".join(pick), "by name or number") if pick else None
-
-
 def _prior_mean(ctx, p, options):
     if p == "a":
         if ctx.v("Q3.2.family[a]") == "lognormal":
@@ -682,10 +737,6 @@ def _thin(ctx, idx, options):
     return Example("1", f"{iters} iterations leave no room to thin: 600 + {keep} x 2 > {iters}")
 
 
-def _outputs(ctx, idx, options):
-    return Example("summary, diagnostics", "by name or number")
-
-
 EXAMPLES = {
     "Q0.3a": _k_from_data, "Q0.3b": _r_from_k, "Q0.3c": _outcomes, "Q0.3d": _matrix,
     "Q0.3e": _traits, "Q0.4a.nodes": _node_names, "Q0.4a.categories": _category_names,
@@ -696,11 +747,9 @@ EXAMPLES = {
     "Q1.5.responses": _missing_responses, "Q1.5.covariates": _missing_covariates,
     "Q1.6": _formula, "Q1.7.columns": _center_columns,
     "Q2.2b.counts": _counts, "Q4.1": _share_b, "Q4.2": _share_a, "Q4.3": _share_c,
-    "Q2.3": _first_options(3, "X = person, Q = item, W = person x item; or none"),
-    "Q2.3a.X": _subset, "Q2.3a.Q": _subset, "Q2.3a.W": _subset, "Q4.4": _share_gamma,
-    "Q3.1": _prior_params, "Q3.2.mean": _prior_mean, "Q3.2.value": _fixed_value,
+    "Q4.4": _share_gamma, "Q3.2.mean": _prior_mean, "Q3.2.value": _fixed_value,
     "Q3.2.alpha": _ig_alpha, "Q3.2.beta": _ig_beta, "Q3.2.scale": _hn_scale,
     "Q3.2.c_alpha": _c_alpha, "Q3.2.c_beta": _c_beta,
     "Q3.3b": _corr_blocks, "Q3.3c.eta": _eta, "Q3.3c.rho": _rho,
-    "Q5.1": _iters, "Q5.2a": _n_warmup, "Q5.2b": _min_keep, "Q5.5": _thin, "Q6.2": _outputs,
+    "Q5.1": _iters, "Q5.2a": _n_warmup, "Q5.2b": _min_keep, "Q5.5": _thin,
 }

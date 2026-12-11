@@ -39,6 +39,15 @@ from irtree.questionnaire.questions import (
 from irtree.questionnaire.schema import REQUIRED, AnswerError, Instance, Problem
 
 FORMAT = "irtree-questionnaire"
+_TABLE_KEYS = ("Q1.2.table", "Q1.4.table", "Q1.3[X]", "Q1.3[Q]", "Q1.3[W]")
+
+
+class MissingTablesError(ValueError):
+    """Saved answers refer to supplied tables that were not supplied again."""
+
+    def __init__(self, names: list[str]):
+        self.names = names
+        super().__init__(f"the saved answers use the table(s) {names}; pass them in tables=.")
 _RESERVED = {"irtree", "IRTree", "node", "model", "tree", "fit", "diagnostics", "draws", "waic", "loo"}
 
 
@@ -393,6 +402,7 @@ class Form:
         self.answers: dict[str, Any] = {}
         self._cache: dict = {}
         self.cleared: list[str] = []
+        self.history: list[str] = []            # keys in the order they were answered (for back)
         if answers:
             self.answers.update(answers)
             self.cleared = self._prune(tree_before=None)
@@ -642,24 +652,41 @@ class Form:
 
     # -- review text ----------------------------------------------------------------
     def summary(self) -> str:
-        """The answers, one line per question asked, by section."""
+        """The answers, one numbered line per question asked, by section."""
         lines, section = [], None
         names = {0: "Tree", 1: "Data", 2: "Node models", 3: "Priors and correlations",
                  4: "Sharing", 5: "Run", 6: "Review"}
-        for i in self.instances():
+        for n, i in enumerate(self.instances(), 1):
             if i.section != section:
                 section = i.section
                 lines.append(f"{names[section]}:")
             shown = "(not answered)" if i.missing else show_value(i, i.value)
             tag = "" if i.answered or i.missing else "  [default]"
-            lines.append(f"  {i.key:<22} {i.prompt[:58]:<58} {shown}{tag}")
+            lines.append(f"{n:>4}. {i.key:<22} {i.prompt[:56]:<56} {shown}{tag}")
         return "\n".join(lines)
 
+    def find(self, ref: str) -> list[str]:
+        """Keys of the questions asked now that ``ref`` names: a line number of
+        ``summary()``, a key (``Q2.1[2]``) or an id asked several times
+        (``Q2.1`` gives every node's key).  Case is ignored."""
+        insts = self.instances()
+        ref = ref.strip()
+        if ref.isdigit():
+            n = int(ref)
+            return [insts[n - 1].key] if 1 <= n <= len(insts) else []
+        low = ref.lower()
+        exact = [i.key for i in insts if i.key.lower() == low]
+        return exact or [i.key for i in insts if i.id.lower() == low]
+
     # -- saving ---------------------------------------------------------------------
+    def used_tables(self) -> list[str]:
+        """Names of supplied tables that the answers refer to."""
+        return sorted({self.answers[k] for k in _TABLE_KEYS if self.answers.get(k) in self.tables})
+
     def to_dict(self) -> dict:
         import irtree
         return {"format": FORMAT, "version": 1, "irtree_version": getattr(irtree, "__version__", "?"),
-                "answers": self.answers, "tables": sorted(self.tables)}
+                "answers": self.answers, "tables": self.used_tables(), "history": self.history}
 
     def save(self, path: str = ".irtree_session.json") -> str:
         with open(path, "w", encoding="utf-8") as fh:
@@ -673,10 +700,15 @@ class Form:
             d = json.load(fh)
         if d.get("format") != FORMAT:
             raise ValueError(f"{path} is not a saved irtree questionnaire.")
-        missing = [t for t in d.get("tables", []) if t not in (tables or {})]
+        answers = d.get("answers", {})
+        saved = set(d.get("tables", []))             # older files list every table supplied
+        used = {answers[k] for k in _TABLE_KEYS if answers.get(k) in saved}
+        missing = sorted(t for t in used if t not in (tables or {}))
         if missing:
-            raise ValueError(f"the saved answers use the tables {missing}; pass them in tables=.")
-        return cls(tables=tables, answers=d.get("answers", {}))
+            raise MissingTablesError(missing)
+        form = cls(tables=tables, answers=answers)
+        form.history = [k for k in d.get("history", []) if k in form.answers]
+        return form
 
 
 # ---------------------------------------------------------------------------

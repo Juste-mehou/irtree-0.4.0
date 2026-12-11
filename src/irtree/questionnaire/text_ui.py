@@ -5,18 +5,29 @@ Interface A: the questionnaire as text prompts (notebook, VS Code or terminal).
     fit = result.fit()            # or copy result.code into a cell
 
 At every question: Enter keeps the shown default, ``back`` returns to the
-previous question, ``?`` explains the question, ``goto <id>`` jumps to a
-question, ``summary`` lists the answers, ``exit`` saves and leaves (call
-``irtree.wizard()`` again to resume).
+previous question, ``?`` explains the question (with an example), ``summary``
+lists the answers with numbers, ``goto <id or number>`` jumps to a question,
+``exit`` saves and leaves (call ``irtree.wizard()`` again to resume or change
+answers), ``forget`` deletes the saved answers and leaves.
+
+What is shown where (``_placement``): a question always shows what is needed
+to answer it (the prompt, how to answer when it is not obvious, the choices,
+the default or current answer).  An example goes under it only if it fits on
+one line (``EXAMPLE_WIDTH``) and says something the screen does not already
+show (its answer is not the default).  A longer example (a mapping matrix
+laid out as a table) is marked ``(? shows an example)``.  ``?`` shows
+everything: the meaning, the example in full with where it comes from, and
+the code the answer maps to.
 """
 from __future__ import annotations
 
 import os
+import textwrap
 from collections.abc import Callable
 from dataclasses import dataclass, field
 
 from irtree.questionnaire import compile as C
-from irtree.questionnaire.form import Form
+from irtree.questionnaire.form import Form, MissingTablesError
 from irtree.questionnaire.parse import parse_text, show_value
 from irtree.questionnaire.schema import AnswerError, Instance
 
@@ -41,7 +52,11 @@ Quick reference (the IRTree model object; see the README for the functions)
 Run irtree.wizard() again whenever you want the guided questions.
 """
 
-HELP = ("Enter = keep the shown default · back · ? = explain · goto <id> · summary · exit = save and leave")
+HELP = ("At any question: Enter keeps the default · back · ? explains, with an example · summary\n"
+        "goto <id or summary line> · exit saves and leaves · forget deletes the saved answers and leaves")
+
+#: An example longer than this (the whole line) moves from under the question to ``?``.
+EXAMPLE_WIDTH = 100
 
 
 @dataclass
@@ -58,13 +73,37 @@ class WizardResult:
         return C.run(self.code, self.tables)["fit"]
 
 
+def _repeats_the_screen(inst: Instance) -> bool:
+    """True if the example's answer is the one already shown (the default or current answer)."""
+    try:
+        typed = parse_text(inst, inst.example.text)
+    except AnswerError:
+        return False
+    shown = inst.value if inst.answered else (None if inst.required else inst.default)
+    return shown is not None and show_value(inst, typed) == show_value(inst, shown)
+
+
+def _placement(inst: Instance) -> str:
+    """Where the example goes: "inline" (one line that adds something), "hint" (too long:
+    the question is marked and ? shows it), or "help" (it repeats the screen: ? only)."""
+    ex = inst.example
+    if ex is None:
+        return "none"
+    if not ex.one_line or len(f"   e.g. {ex}") > EXAMPLE_WIDTH:
+        return "hint"
+    return "help" if _repeats_the_screen(inst) else "inline"
+
+
 def _render(inst: Instance, out: Callable) -> None:
     out("")
-    out(f"[{inst.key}] {inst.prompt}")
+    where = _placement(inst)
+    how = "   (any number: e.g. 1, 3)" if inst.kind == "multi" and len(inst.options) > 1 else ""
+    hint = "   (? shows an example)" if where == "hint" else ""
+    out(f"[{inst.key}] {inst.prompt}{how}{hint}")
     if inst.options:
         for n, o in enumerate(inst.options, 1):
             out(f"   {n}. {o.label}")
-    if inst.example is not None:
+    if where == "inline":
         out(f"   e.g. {inst.example}")
     if inst.answered:
         out(f"   current answer: {show_value(inst, inst.value)} (Enter keeps it)")
@@ -74,9 +113,20 @@ def _render(inst: Instance, out: Callable) -> None:
         out("   (required)")
 
 
+def _wrap(text: str, indent: str = "   ") -> str:
+    return textwrap.fill(text, width=EXAMPLE_WIDTH, initial_indent=indent, subsequent_indent=indent)
+
+
 def _explain(inst: Instance, question: str, explain: Callable | None, form: Form, out: Callable) -> None:
     if inst.description:
-        out(f"   {inst.description}")
+        out(_wrap(inst.description))
+    ex = inst.example
+    if ex is not None and ex.display:
+        out(_wrap(f"Example: {ex.note}" if ex.note else "Example:"))
+        for line in ex.display.splitlines():
+            out(f"      {line}" if line else "")
+    elif ex is not None:
+        out(_wrap(f"Example: {ex}"))
     if inst.maps_to:
         out(f"   In the code: {inst.maps_to}")
     if explain is not None:
@@ -105,6 +155,56 @@ def _review(form: Form, out: Callable) -> list:
     return errors
 
 
+def _delete(path: str, out: Callable) -> None:
+    if os.path.exists(path):
+        os.remove(path)
+        out(f"Deleted {path}. Call irtree.wizard() to start again.")
+    else:
+        out(f"There were no saved answers in {path}.")
+
+
+def _open_saved(path: str, tables: dict, input: Callable, out: Callable):
+    """(form or None, leave?) for a saved session: resume, review, start over or delete."""
+    menu = "   1. {first}   2. start over   3. delete the saved answers\n> "
+    try:
+        saved = Form.load(path, tables=tables)
+    except MissingTablesError as e:
+        names = ", ".join(f'"{n}": ...' for n in e.names)
+        out(f"The saved answers in {path} use the table(s) {e.names} that you supplied last time.")
+        out(f"To resume, call irtree.wizard(tables={{{names}}}) with the same tables.")
+        choice = input(menu.format(first="stop here (keep the saved answers)")).strip().lower()
+        if choice in ("", "1", "stop"):
+            return None, True
+        if choice in ("3", "delete"):
+            _delete(path, out)
+            return None, True
+        out("   Starting over; the saved answers are replaced when you exit or finish.")
+        return None, False
+    except ValueError as e:
+        out(f"Could not resume from {path}: {e}")
+        return None, False
+    finished = saved.is_complete()
+    n = len(saved.answers)
+    if finished:
+        out(f"A finished session ({n} answers) was found in {path}.")
+        first = "open the review to change answers"
+    else:
+        out(f"A saved session with {n} answer(s) was found in {path}.")
+        first = "resume"
+    if saved.cleared:
+        out(f"   (answers that no longer apply were dropped: {', '.join(saved.cleared)})")
+    choice = input(menu.format(first=first)).strip().lower()
+    if choice in ("3", "delete"):
+        _delete(path, out)
+        return None, True
+    if choice in ("2", "start over"):
+        out("   Starting over; the saved answers are replaced when you exit or finish.")
+        return None, False
+    if finished:
+        saved.clear("Q6.1")                  # back to the review, where goto changes any answer
+    return saved, False
+
+
 def wizard(tables: dict | None = None, *, resume: bool = True, path: str = ".irtree_session.json",
            explain: Callable | None = None, input: Callable = input, print: Callable = print):
     """Walk through the questionnaire as text prompts; return a ``WizardResult``.
@@ -112,24 +212,18 @@ def wizard(tables: dict | None = None, *, resume: bool = True, path: str = ".irt
     ``tables`` maps names to pandas DataFrames you already have in memory;
     answer a table question with that name (the program then refers to it by
     name).  File paths work without it.  Answers are saved to ``path`` when
-    you type ``exit`` and when you finish, so a later call resumes.
+    you type ``exit`` and when you finish; a later call resumes (a finished
+    session opens at the review, where ``goto`` changes any answer), starts
+    over, or deletes them.  ``forget`` at any question deletes them too.
     ``explain(instance, question, form) -> str`` plugs in a helper for ``?``.
     """
     out = print
     tables = dict(tables or {})
     form = None
     if resume and os.path.exists(path):
-        try:
-            saved = Form.load(path, tables=tables)
-        except ValueError as e:
-            out(f"Could not resume from {path}: {e}")
-        else:
-            n = len(saved.answers)
-            out(f"A saved session with {n} answer(s) was found in {path}.")
-            choice = input("   1. resume   2. start over\n> ").strip().lower()
-            form = saved if choice in ("", "1", "resume") else None
-            if saved.cleared:
-                out(f"   (answers that no longer apply were dropped: {', '.join(saved.cleared)})")
+        form, leave = _open_saved(path, tables, input, out)
+        if leave:
+            return None
     if form is None:
         out("Welcome to the irtree specification wizard.")
         choice = input("Do you want to be guided through the specification?\n"
@@ -140,9 +234,10 @@ def wizard(tables: dict | None = None, *, resume: bool = True, path: str = ".irt
         form = Form(tables=tables)
     out(HELP)
 
-    history: list[str] = []
+    history = form.history                      # saved with the answers, so back works after a resume
     forced: str | None = None
     section = None
+    errors: list = []
     while True:
         if forced is not None:
             try:
@@ -169,9 +264,18 @@ def wizard(tables: dict | None = None, *, resume: bool = True, path: str = ".irt
         low = text.lower()
         if low in ("exit", "quit"):
             form.save(path)
-            out(f"Saved to {path}. Call irtree.wizard() to resume.")
+            out(f"Saved to {path}. Call irtree.wizard() to resume or to change answers.")
             return None
+        if low in ("forget", "delete"):
+            sure = input(f"   Delete the saved answers in {path} and leave? (y/n)\n> ").strip().lower()
+            if sure in ("y", "yes"):
+                _delete(path, out)
+                return None
+            continue
         if low in ("back", "b"):
+            asked = {i.key for i in form.instances()}
+            while history and history[-1] not in asked:
+                history.pop()                    # answers that no longer apply
             if history:
                 forced = history.pop()
             else:
@@ -180,8 +284,16 @@ def wizard(tables: dict | None = None, *, resume: bool = True, path: str = ".irt
         if low == "summary":
             out(form.summary())
             continue
-        if low.startswith("goto "):
-            forced = text[5:].strip()
+        if low.startswith("goto"):
+            ref = text[4:].strip()
+            keys = form.find(ref) if ref else []
+            if len(keys) == 1:
+                forced = keys[0]
+            elif keys:
+                out(f"   {ref} is asked {len(keys)} times; type one of: "
+                    + ", ".join(f"goto {k}" for k in keys))
+            else:
+                out(f"   {ref or 'goto'}: not a question asked now; type summary to see the ids and numbers.")
             continue
         if low.startswith("?"):
             _explain(inst, text[1:].strip(), explain, form, out)
@@ -207,11 +319,11 @@ def wizard(tables: dict | None = None, *, resume: bool = True, path: str = ".irt
         if cleared:
             out(f"   Cleared because they no longer apply: {', '.join(cleared)}")
         if inst.key == "Q6.1" and value is False:
-            out("   Type goto <id> to change an answer (ids are shown in the review).")
+            out("   Type goto <id or summary number> to change an answer.")
             forced = None
-            history.append(inst.key)
             continue
-        history.append(inst.key)
+        if inst.key != "Q6.1":
+            history.append(inst.key)
         forced = None
 
     form.save(path)

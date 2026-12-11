@@ -76,15 +76,18 @@ family carries the index in brackets: `Q2.1[2]`, `Q1.7[X]`, `Q3.2.mean[b]`,
 `Q3.3b[theta]`. An answer is kept only while its question is still asked and the
 answer is still valid, and changing the tree clears the answers of Sections 2–4.
 
-**Examples built from the user's own answers and data.** A question that takes
-typed input (or whose answer the data can suggest) shows a sample answer,
-written exactly as it would be typed, with a note saying where it comes from
-(`examples.py`). They are tailored where the context allows it:
+**Examples built from the user's own answers and data.** A question gets a
+sample answer, written exactly as it would be typed, with a note saying where
+it comes from (`examples.py`), when the example can be built from the user's
+data or other answers, or shows a format that is not obvious (a matrix,
+groups, lists). An example that would only repeat the listed choices is not
+written.
 
 | Question | The example comes from |
 |---|---|
-| Q0.3a, Q1.2.categories_start, Q1.5.responses | the codes found in the responses table: the run of consecutive codes is the categories, its first code is the starting code, any other code is a likely missing code |
-| Q0.3b–Q0.3e | K and R: K − 1 binary nodes, outcomes whose (m − 1) add up to K − 1, a linear mapping matrix that the package accepts, a trait numbering |
+| Q0.3a, Q1.2.categories_start, Q1.5.responses | the codes found in the responses table: the run of consecutive codes is the categories, its first code is the starting code, any other code is a likely missing code; text answers get a recode hint |
+| Q0.3b–Q0.3d | K, R and the outcomes per node, matched to the tree shapes that fit: a chain (each node on one branch, so the (m − 1) add up to K − 1), midpoint first (midpoint, direction, extremity for K = 5), crossed (every node on every path, e.g. direction then extremity for K = 4). The matrix example lays out each fitting shape as a table; every one is accepted by `IRTreeSpec` |
+| Q0.3e, Q0.4a | a trait numbering; node and category names of the shape or built-in tree |
 | Q1.2.table, Q1.3, Q1.4.table | the tables supplied to `wizard(tables=...)`, else the CSV/TSV files in the working folder or its `data/` folder |
 | Q1.2.person_id, .item_id, .response_col, .item_columns | the columns of that table |
 | Q1.4.roles | each column of the long table by what it is constant within: persons (X), items (Q), neither (W) |
@@ -97,6 +100,32 @@ Every example marked literal is an answer the form accepts (tested on random
 paths); an example that may not apply as typed (a file name when no file was
 found) is marked as an illustration. Lists accept the `value*count` shorthand:
 `2*5, 3*3` is five 2s then three 3s.
+
+**What is shown where.** The content of a question (prompt, choices, default,
+example, explanation, the code it maps to) is written once; each interface
+decides where each part goes. The rule for the text wizard:
+
+| Part | Where | Why |
+|---|---|---|
+| Prompt, how to answer when not obvious ("any number: e.g. 1, 3"), choices, default or current answer | always | needed to answer |
+| Example | under the question, only if it fits on one line (100 characters) **and** its answer is not the one already shown as default | it then saves reading or typing; otherwise it costs a line for nothing |
+| Example that is too long (a laid-out matrix) | on `?`; the question is marked "(? shows an example)" | worth seeing, too big to show every time |
+| Meaning, the full example and its source, the code it maps to (later, the AI's answer) | on `?` | needed only when unsure |
+
+A notebook form or web page applies its own rule to the same content (the
+example as a field's placeholder, `?` as an expandable panel).
+
+**Leaving, coming back, changing an answer.** The answers are saved, with the
+order they were given in, to `.irtree_session.json` in the working folder (or
+`path=`); data are not saved, only the names of the supplied tables the
+answers use. `exit` saves and leaves; calling `irtree.wizard()` again offers
+to resume (a finished session opens at the review), start over, or delete
+the saved answers. `forget` at any question deletes them and leaves. `goto`
+takes an id (`goto Q5.1`), an id asked per node (`goto Q2.1` lists
+`Q2.1[1]`, `Q2.1[2]`) or a line number of `summary`; after a change the
+wizard returns to the first question that needs an answer, usually the
+review. `back` works across a resume. If a supplied table the answers use is
+not supplied again, the wizard stops without touching the saved answers.
 
 ## What changed from the Week 7 draft
 

@@ -9,6 +9,7 @@ random complete forms either are refused before the run or fit.
 import contextlib
 import io
 import json
+import os
 
 import numpy as np
 import pytest
@@ -237,10 +238,10 @@ def test_save_and_resume(tmp_path):
         "Q1.2.table": "responses", "Q1.2.categories_start": 1, **FAST}, confirm=False)
     path = form.save(str(tmp_path / "s.json"))
     with open(path) as fh:
-        assert json.load(fh)["tables"] == sorted(t)
+        assert json.load(fh)["tables"] == ["responses"]     # only the tables the answers use
     with pytest.raises(ValueError, match="pass them in tables="):
         Form.load(path)
-    back = Form.load(path, tables=t)
+    back = Form.load(path, tables={"responses": t["responses"]})
     assert back.answers == form.answers and back.code() == form.code()
 
 
@@ -269,7 +270,7 @@ class Script:
 
     def input(self, prompt=""):
         self.out.append(prompt)
-        if "guided" in prompt or "resume" in prompt:
+        if "guided" in prompt or "start over" in prompt or "(y/n)" in prompt:
             return self.entry
         key = next(line[1:line.index("] ")] for line in reversed(self.out) if line.startswith("["))
         queue = self.by_key.get(key)
@@ -335,23 +336,50 @@ def test_examples_are_tailored_to_the_data():
 def test_examples_for_a_custom_tree():
     form = Form()
     _answer(form, {"Q0.1": "custom", "Q0.3a": 5})
-    assert form.instance("Q0.3b").example.text == "4"
+    ex = form.instance("Q0.3b").example
+    assert ex.text == "3" and "midpoint, direction, extremity" in ex.note and "4: a chain" in ex.note
     _answer(form, {"Q0.3b": 3})
-    ex = form.instance("Q0.3c").example
-    assert ex.text == "2, 2, 3"
-    form.answer("Q0.3c", parse_text(form.instance("Q0.3c"), ex.text))
+    assert form.instance("Q0.3c").example.text == "2, 2, 2"
+    form.answer("Q0.3c", [2, 2, 2])
     ex = form.instance("Q0.3d").example
-    assert ex.text == "0 - -; 1 0 -; 1 1 0; 1 1 1; 1 1 2"
+    assert ex.text == "0 0 1; 0 0 0; 1 - -; 0 1 0; 0 1 1"          # midpoint, direction, extremity
+    assert "category 3     1       -       -" in ex.display
     form.answer("Q0.3d", parse_text(form.instance("Q0.3d"), ex.text))   # the package accepts the tree
     assert form.instance("Q0.3e").example.text == "1, 2, 2"
+    form.answer("Q0.4", True)
+    assert form.instance("Q0.4a.nodes").example.text == "midpoint, direction, extremity"
 
 
-def test_text_wizard_shows_the_example():
-    from irtree.questionnaire.text_ui import _render
-    form = _answer(Form(), {"Q0.1": "custom", "Q0.3a": 3, "Q0.3b": 2})
+@pytest.mark.parametrize("K, outs", [(3, [2, 2]), (4, [2, 2]), (4, [2, 3]), (5, [2, 2, 2]), (6, [2, 3]),
+                                     (8, [2, 2, 2]), (9, [2, 2, 2, 2]), (5, [2, 2, 2, 2])])
+def test_matrix_examples_are_valid_trees(K, outs):
+    form = _answer(Form(), {"Q0.1": "custom", "Q0.3a": K, "Q0.3b": len(outs), "Q0.3c": outs})
+    ex = form.instance("Q0.3d").example
+    form.answer("Q0.3d", parse_text(form.instance("Q0.3d"), ex.text))
+    assert "typed:" in ex.display
+
+
+def test_examples_go_under_the_question_only_when_one_line():
+    from irtree.questionnaire.text_ui import _explain, _render
+    form = _answer(Form(), {"Q0.1": "custom", "Q0.3a": 3})
     lines = []
-    _render(form.instance("Q0.3d"), lines.append)
-    assert "   e.g. 0 -; 1 0; 1 1    (a linear tree" in "\n".join(lines)
+    _render(form.instance("Q0.3b"), lines.append)                  # one line, new: under it
+    assert any(line.startswith("   e.g. 2    (a chain") for line in lines)
+    form.answer("Q0.3b", 2)
+    lines = []
+    _render(form.instance("Q0.3c"), lines.append)                  # "2, 2" is the default: ? only
+    assert not any("e.g." in line or "? shows" in line for line in lines)
+    lines = []
+    _explain(form.instance("Q0.3c"), "", None, form, lines.append)
+    assert any(line.startswith("   Example: 2, 2") for line in lines)
+    lines = []
+    _render(form.instance("Q0.3d"), lines.append)                  # a matrix: marked, not shown
+    text = "\n".join(lines)
+    assert "(? shows an example)" in text and "e.g." not in text
+    lines = []
+    _explain(form.instance("Q0.3d"), "", None, form, lines.append)  # ? lays it out
+    text = "\n".join(lines)
+    assert "node 1  node 2" in text and "typed: 0 -; 1 0; 1 1" in text and "midpoint first" in text
 
 
 def test_value_times_count_shorthand():
@@ -360,6 +388,72 @@ def test_value_times_count_shorthand():
     assert parse_text(form.instance("Q0.3c"), "2*3") == [2, 2, 2]
     with pytest.raises(AnswerError):
         parse_text(form.instance("Q0.3c"), "2*x")
+
+
+def _finished_session(path, t):
+    s = Script({"Q0.1": ["1"], "Q0.2": ["1"], "Q1.0": ["no"], "Q1.2.table": ["responses"],
+                "Q1.2.categories_start": ["1"], "Q5.1": ["60"], "Q5.2": ["2"], "Q5.2a": ["20"],
+                "Q5.3": ["1"], "Q6.1": ["yes"]})
+    assert wizard(t, path=path, input=s.input, print=s.print) is not None
+
+
+def test_wizard_reopens_a_finished_session_at_the_review(tmp_path):
+    path, t = str(tmp_path / "s.json"), _tables()
+    _finished_session(path, t)
+    s = Script({"Q6.1": ["goto Q2.1", "goto Q5.1", "yes"], "Q5.1": ["80"]}, entry="1")
+    res = wizard(t, path=path, input=s.input, print=s.print)
+    text = "\n".join(s.out)
+    assert "A finished session" in text and "Review" in text
+    assert "goto Q2.1[1], goto Q2.1[2]" in text                   # a bare id asked per node
+    assert "iters=80" in res.code
+
+
+def test_wizard_goto_a_summary_line(tmp_path):
+    path, t = str(tmp_path / "s.json"), _tables()
+    _finished_session(path, t)
+    form = Form.load(path, tables=t)
+    n = next(k for k, line in enumerate(form.summary().splitlines()) if "Q5.3 " in line)
+    number = form.summary().splitlines()[n].split(".")[0].strip()
+    assert form.find(number) == ["Q5.3"] and form.find("q5.3") == ["Q5.3"]
+    s = Script({"Q6.1": [f"goto {number}", "yes"], "Q5.3": ["2"]}, entry="1")
+    assert "chains=2" in wizard(t, path=path, input=s.input, print=s.print).code
+
+
+def test_wizard_deletes_saved_answers(tmp_path):
+    path, t = str(tmp_path / "s.json"), _tables()
+    _finished_session(path, t)
+    s = Script({}, entry="3")                                      # the resume menu: delete
+    assert wizard(t, path=path, input=s.input, print=s.print) is None
+    assert not os.path.exists(path) and "Deleted" in "\n".join(s.out)
+
+    s = Script({"Q0.1": ["1"], "Q0.2": ["exit"]})
+    assert wizard(t, path=path, input=s.input, print=s.print) is None
+    assert os.path.exists(path)
+    s = Script({"Q0.2": ["forget"]}, entry="y")                    # resume, then forget at a question
+    assert wizard(t, path=path, input=s.input, print=s.print) is None
+    assert not os.path.exists(path)
+
+
+def test_wizard_does_not_overwrite_when_tables_are_missing(tmp_path):
+    path, t = str(tmp_path / "s.json"), _tables()
+    _finished_session(path, t)
+    before = open(path).read()
+    s = Script({}, entry="")                                       # Enter: stop here
+    assert wizard({}, path=path, input=s.input, print=s.print) is None
+    assert open(path).read() == before
+    assert 'irtree.wizard(tables={"responses": ...})' in "\n".join(s.out)
+    s = Script({"Q6.1": ["yes"]}, entry="1")                       # unused tables are not needed
+    assert wizard({"responses": t["responses"]}, path=path, input=s.input, print=s.print) is not None
+
+
+def test_wizard_back_works_after_resume(tmp_path):
+    path, t = str(tmp_path / "s.json"), _tables()
+    s = Script({"Q0.1": ["1"], "Q0.2": ["1"], "Q0.2a": [""], "Q1.0": ["exit"]})
+    wizard(t, path=path, input=s.input, print=s.print)
+    s = Script({"Q1.0": ["back", "exit"], "Q0.2a": [""]}, entry="1")
+    wizard(t, path=path, input=s.input, print=s.print)
+    after = "\n".join(s.out)
+    assert "This is the first question." not in after and "[Q0.2a]" in after
 
 
 def test_text_wizard_quick_reference():

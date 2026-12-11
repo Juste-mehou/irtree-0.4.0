@@ -117,10 +117,11 @@ print(result.code)        # the program, one block per section
 fit = result.fit()        # run it
 ```
 
-Each question that takes typed input shows an example built from your own
-tree and data (your tables and their columns, the response codes found in
-them, the node numbers that can really be grouped), typed exactly as you
-would type it:
+Questions show an example built from your own tree and data (your tables
+and their columns, the response codes found in them, the node numbers that
+can really be grouped), typed exactly as you would type it. A one-line
+example that adds something appears under the question; a longer one (a
+mapping matrix laid out as a table) is behind `?`:
 
 ```text
 [Q1.2.categories_start] Which code is your first response category?
@@ -129,8 +130,11 @@ would type it:
    e.g. 0    (the categories in 'responses' run from 0 to 2)
 ```
 
-Type `?` at any question for an explanation, `back` to change the previous
-answer, and `exit` to stop; calling `irtree.wizard()` again resumes.
+At any question: `?` explains it (with the full example), `back` returns to
+the previous one, `summary` lists your answers with numbers, `goto Q5.1` (or
+`goto 12`) jumps to an answer to change it, `exit` saves and leaves, `forget`
+deletes the saved answers. Calling `irtree.wizard()` again resumes, or, for a
+finished session, opens the review so you can change any answer.
 
 ---
 
