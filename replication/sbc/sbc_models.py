@@ -14,9 +14,12 @@ across replications.  A sampler error shows as a non-uniform rank histogram:
 a U shape (posterior too narrow), a hump (too wide), or a slope (biased).
 
 The prior used to simulate (``draw_prior``) must be the prior used to fit
-(``make_priors``).  The SBC priors below are proper and moderately
+(``add_priors``).  The SBC priors below are proper and moderately
 informative (e.g. variances ~ InvGamma(4, 3), mean 1), so simulated data sets
 look like real tests; SBC is valid for any proper prior.
+
+Each replication's model is one ``irtree.IRTree`` object (``make_model``):
+the tree, the simulated data, the node models and the SBC prior.
 
 This file is imported by ``71_sbc.ipynb``.  The functions live in a module
 (not in the notebook) so that the replications can run in parallel worker
@@ -33,7 +36,7 @@ from scipy.stats import norm, truncnorm
 import irtree
 
 # ---------------------------------------------------------------------------
-# SBC prior hyperparameters (shared by draw_prior and make_priors)
+# SBC prior hyperparameters (shared by draw_prior and add_priors)
 # ---------------------------------------------------------------------------
 IG_ALPHA, IG_BETA = 4.0, 3.0      # InvGamma for estimated variances (mean 1)
 A_MEAN, A_VAR = 1.0, 0.5          # TruncNormal(1, 0.5) on (0, inf): package default
@@ -71,29 +74,42 @@ def spec_for(model):
 
 
 def nodes_for(model):
+    """Node models by name (irtree.node); covariates named as in make_model."""
     if model == "S1":
-        return [irtree.ProbitRaschNode(person_covariates=True), irtree.ProbitTwoPLNode()]
+        return [irtree.node("rasch", person_cov=["x1"]), irtree.node("2pl")]
     if model == "S2":
-        return [irtree.ProbitRaschNode(), irtree.GRMNode(n_outcomes=3, item_covariates=True)]
+        return [irtree.node("rasch"), irtree.node("grm", n_outcomes=3, item_cov=["q1"])]
     if model == "S3":
-        return [irtree.LogitTwoPLNode(), irtree.ProbitThreePLNode()]
+        return [irtree.node("logit-2pl"), irtree.node("3pl")]
     raise KeyError(model)
 
 
-def make_priors(model, spec, nodes):
-    """The fitting prior, matching draw_prior exactly."""
-    pr = irtree.build_default_priors(spec, nodes)
+def add_priors(m):
+    """Set the fitting prior on the IRTree model m, matching draw_prior exactly."""
     ig = irtree.InvGammaPrior(alpha=IG_ALPHA, beta=IG_BETA)
-    pr.set("b", irtree.NormalPrior(mean=0.0, variance=ig))
+    m.prior("b", irtree.NormalPrior(mean=0.0, variance=ig))
     # theta variance: estimated (InvGamma) on slope-free dimensions only; on a
     # dimension whose nodes all have slopes it stays at the automatic sigma2 = 1.
-    for r, nm in enumerate(nodes, start=1):
-        if not nm.has_discrimination:
-            pr.set("theta", irtree.NormalPrior(mean=0.0, variance=ig), node=r)
-    pr.set("beta", irtree.NormalPrior(mean=0.0, variance=COEF_VAR))
-    pr.set("kappa", irtree.NormalPrior(mean=0.0, variance=COEF_VAR))
-    pr.set("theta.correlation", irtree.LKJPrior(eta=LKJ_ETA))
-    return pr
+    for r, nd in enumerate(m.node_models, start=1):
+        if not nd.has_discrimination:
+            m.prior("theta", irtree.NormalPrior(mean=0.0, variance=ig), node=r)
+    m.prior("beta", irtree.NormalPrior(mean=0.0, variance=COEF_VAR))
+    m.prior("kappa", irtree.NormalPrior(mean=0.0, variance=COEF_VAR))
+    m.prior("theta.correlation", irtree.LKJPrior(eta=LKJ_ETA))
+    return m
+
+
+def make_model(model, Y, prm):
+    """The irtree.IRTree model of one replication: the tree, the simulated
+    responses Y (0-based) with their covariates, the node models and the SBC prior."""
+    spec = spec_for(model)
+    kw = {}
+    if "X" in prm:
+        kw.update(X=prm["X"], X_names=["x1"])
+    if "Q" in prm:
+        kw.update(Q=prm["Q"], Q_names=["q1"])
+    data = irtree.expand_data(Y, spec, categories_start=0, **kw)   # arrays -> prepared data
+    return add_priors(irtree.IRTree(tree=spec).data(data).nodes(nodes_for(model)))
 
 
 def draw_prior(model, P, I, rng):
@@ -182,30 +198,20 @@ def one_replication(model, rep, P, I, n_iter, L, seed0):
     rng = np.random.default_rng([seed0, int(model[1]), rep])
     prm, truth = draw_prior(model, P, I, rng)
     Y = simulate(model, prm, rng)
-    spec, nodes = spec_for(model), nodes_for(model)
-    kw = {}
-    if "X" in prm:
-        kw.update(X=prm["X"], X_names=["x1"])
-    if "Q" in prm:
-        kw.update(Q=prm["Q"], Q_names=["q1"])
-    data = irtree.expand_data(Y, spec, categories_start=0, **kw)
-    priors = make_priors(model, spec, nodes)
+    m = make_model(model, Y, prm)
 
     t0 = time.time()
     with warnings.catch_warnings(), contextlib.redirect_stdout(io.StringIO()):
         warnings.simplefilter("ignore")
-        res = irtree.run_chain(data, nodes, priors, n_iter=n_iter, spec=spec,
-                               seed=int(rng.integers(2**31)), progress=False)
+        fit = m.fit(chains=1, iters=n_iter, seed=int(rng.integers(2**31)), progress=False)
     seconds = time.time() - t0
 
-    chain = res.chain.astype(float)
-    S = chain.shape[0]
+    draws = fit.draws(params=list(truth))     # raises KeyError if a tracked name is not a parameter
+    S = len(draws)
     keep = np.linspace(0, S - 1, L).round().astype(int)    # L thinned draws
     rows = []
     for name, true in truth.items():
-        if name not in res.param_names:
-            raise KeyError(f"{model}: tracked parameter {name!r} is not a chain column")
-        x = chain[:, res.param_names.index(name)]
+        x = draws[name].to_numpy(float)
         rows.append(dict(model=model, rep=rep, param=name, true=float(true),
                          rank=int(np.sum(x[keep] < true)), post_mean=float(x.mean()),
                          ess=float(irtree.ess(x)[0]), n_draws=S, seconds=seconds))
