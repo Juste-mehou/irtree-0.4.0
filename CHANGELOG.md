@@ -90,6 +90,19 @@ All notable changes to `irtree` are documented here. The format follows
   (run-local routing; the caller's node objects are not changed).
 
 ### Fixed
+- **Correlated discriminations, two groups: truncation constant included.**
+  The discriminations of an a-correlation group follow a joint normal
+  truncated to positive values, so the likelihood of its covariance carries
+  `C(Sigma_a)^(-I)`, `C = Pr(a > 0)`. The updates of the group variances, of
+  the correlation and of an InverseWishart `Sigma_a` left it out, which biases
+  the variances downward when the discriminations come near zero. For two
+  groups `C` is a bivariate normal probability, now computed exactly
+  (`_log_orthant2`, Owen's T) and included in all three updates; the
+  InverseWishart draw becomes an independence proposal accepted with
+  `[C(Sigma)/C(Sigma*)]^I` (`a.cov_mh_{cg}`). Three or more groups keep the
+  approximation and `run_chain` warns (issue #23). The docstring of
+  `_log_trunc_normal_density` had the direction of the bias reversed; leaving
+  the constant out biases the variance downward.
 - **Variances of correlated traits and of correlated b-groups.** With
   `Sigma = D R D` and `R != I` (an estimated LKJ correlation, the default for
   two or more dimensions, or a fixed non-zero one), each estimated trait
