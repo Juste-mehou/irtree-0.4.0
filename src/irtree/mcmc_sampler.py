@@ -4240,8 +4240,9 @@ def run_chain(
                         extra_v = None
                         if G_cg == 2:
                             rho_a_ = float(np.asarray(R_a)[0, 1])
-                            extra_v = (lambda v_, rho_a_=rho_a_:
-                                       -n_items_a * _log_orthant2(mu_a_vec, v_, rho_a_))
+
+                            def extra_v(v_, rho_a_=rho_a_):
+                                return -n_items_a * _log_orthant2(mu_a_vec, v_, rho_a_)
                         vv, acc_v = _mh_dr_variance(A_c, R_a, vv, k, vprior, st_v, rng,
                                                     extra=extra_v)
                         params["a.variance"][g_] = float(vv[k])
@@ -5349,7 +5350,7 @@ def _log_orthant2(mu: np.ndarray, var: np.ndarray, rho: float) -> float:
 
     A zero h or k is nudged to 1e-12 (the CDF is continuous there).
     """
-    from scipy.special import owens_t, ndtr
+    from scipy.special import ndtr, owens_t
     h = float(mu[0]) / math.sqrt(float(var[0]))
     k = float(mu[1]) / math.sqrt(float(var[1]))
     h = h if h != 0.0 else 1e-12
