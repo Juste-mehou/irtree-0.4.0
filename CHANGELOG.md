@@ -90,6 +90,19 @@ All notable changes to `irtree` are documented here. The format follows
   (run-local routing; the caller's node objects are not changed).
 
 ### Fixed
+- **Correlated discriminations, two groups: truncation constant included.**
+  The discriminations of an a-correlation group follow a joint normal
+  truncated to positive values, so the likelihood of its covariance carries
+  `C(Sigma_a)^(-I)`, `C = Pr(a > 0)`. The updates of the group variances, of
+  the correlation and of an InverseWishart `Sigma_a` left it out, which biases
+  the variances downward when the discriminations come near zero. For two
+  groups `C` is a bivariate normal probability, now computed exactly
+  (`_log_orthant2`, Owen's T) and included in all three updates; the
+  InverseWishart draw becomes an independence proposal accepted with
+  `[C(Sigma)/C(Sigma*)]^I` (`a.cov_mh_{cg}`). Three or more groups keep the
+  approximation and `run_chain` warns (issue #23). The docstring of
+  `_log_trunc_normal_density` had the direction of the bias reversed; leaving
+  the constant out biases the variance downward.
 - **Variances of correlated traits and of correlated b-groups.** With
   `Sigma = D R D` and `R != I` (an estimated LKJ correlation, the default for
   two or more dimensions, or a fixed non-zero one), each estimated trait
@@ -104,7 +117,15 @@ All notable changes to `irtree` are documented here. The format follows
   prior). The estimated variance of a b-group in a b-correlation group
   (LKJ or fixed non-zero) had the same problem and gets the same update
   (`b.variance_mh_{g}`). Uncorrelated dimensions and groups keep the exact
-  inverse-gamma draw; an InverseWishart prior was not affected.
+  inverse-gamma draw; an InverseWishart prior was not affected. The
+  variances of correlated discrimination groups, already updated with the
+  full density, now use the same update (five steps per iteration instead
+  of one).
+- **Defaults docstring.** `priors.py` said the theta variance is fixed at 1
+  on a dimension where *some* node has free discriminations; the code fixes
+  it where *every* node has them (a node without slopes already sets the
+  scale). The docstring also listed FixedCorrelation(0) as the default for
+  every correlation; the trait default is LKJ(1).
 - **Estimated slope variance.** A hierarchical variance in the a prior
   (`TruncNormalPrior(..., variance=InvGammaPrior())` or `HalfNormalPrior`,
   set with `force=True`) was read as a number by three slope updates, which

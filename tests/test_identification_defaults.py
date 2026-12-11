@@ -101,7 +101,13 @@ def test_correlated_slopes_estimate_group_variances():
     nm, ch = res.param_names, res.chain
     var_cols = [i for i, n in enumerate(nm) if n.startswith("a.variance")]
     assert len(var_cols) == 2
-    assert np.all(ch[:, var_cols].mean(0) < 0.35)          # truth ~0.11-0.16
+    # Estimated, not stuck at 0.5.  The slopes are centred at the prior mean 1,
+    # so each variance reflects their squared offsets from 1, and with two
+    # groups the truncation constant of the positive orthant is included.
+    # Given the generating slopes, the one-group posterior means are about 0.19
+    # and 0.38 with the constant (0.18 and 0.31 without, which an earlier bound
+    # of 0.35 was set on).
+    assert np.all(ch[:, var_cols].mean(0) < 0.45)
     rho = ch[:, [i for i, n in enumerate(nm) if n.startswith("a.rho")]].mean()
     assert abs(rho - np.corrcoef(A.T)[0, 1]) < 0.2
     assert pr.resolve("a", 0).variance == 0.5             # user's object untouched

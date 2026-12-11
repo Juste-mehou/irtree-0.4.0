@@ -44,7 +44,7 @@ Variance hyperparameters:
 
 DEFAULTS
 ========
-    theta   Normal(0, InvGamma(1, 1)); on a latent dimension where some node
+    theta   Normal(0, InvGamma(1, 1)); on a latent dimension where every node
             has free discriminations, Normal(0, 1) at node level (the 2PL
             identification convention: a_i and the theta scale trade off
             along a_i -> c a_i, theta -> theta / c).  These automatic entries
@@ -56,8 +56,12 @@ DEFAULTS
             LKJ or fixed a.correlation, run_chain estimates each group's
             variance with Half-Normal(0, 0.5) on the sd (default a only)
     c       Beta(5, 17)
-    correlations   FixedCorrelation(0) (independent); an InverseWishartPrior
-            without a scale uses 0.01·I_G with df = G + 1
+    theta.correlation   LKJ(1) (traits correlated); on a correlated
+            dimension with an estimated variance, the variance is then updated
+            by MH (its full conditional involves the correlations).
+    b/a.correlation     FixedCorrelation(0) (independent); a declared
+            b_corr / a_corr block without a prior: LKJ(1).
+    An InverseWishartPrior without a scale uses 0.01·I_G with df = G + 1.
 
 BOUNDED DISTRIBUTIONS
 =====================

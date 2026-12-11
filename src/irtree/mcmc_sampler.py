@@ -62,11 +62,14 @@ handled in one place.
 5. Location move: theta_d, the b-groups on d and the GRM latent responses
    shifted by a common c drawn from its exact conditional (Liu & Sabatti
    2000).
-6. sigma2 (gibbs_sigma2 or _mh_sigma2_halfnormal; fixed values are used as
-   given), theta correlation within each Constraints(theta_corr=...) block
-   (one block of all D dims by default; InvWishart Gibbs per block, LKJ via
-   _mh_rho_fisher_z for 2 dims or _mh_correlation_vine for more),
-   b.variance (InvGamma).
+6. sigma2 (gibbs_sigma2 or _mh_sigma2_halfnormal on uncorrelated
+   dimensions; _mh_dr_variance on dimensions correlated under LKJ or a fixed
+   non-zero correlation; fixed values are used as given; read from Sigma
+   under InvWishart), theta correlation within each
+   Constraints(theta_corr=...) block (one block of all D dims by default;
+   InvWishart Gibbs per block, LKJ via _mh_rho_fisher_z for 2 dims or
+   _mh_correlation_vine for more), b.variance (InvGamma; _mh_dr_variance
+   inside a b-correlation group under LKJ or a fixed correlation).
 7. b-correlation groups: probit groups jointly given the logit groups
    (gibbs_b_correlated_from_stats / gibbs_theta_given), logit groups by
    item-wise MH with the conditional prior; then Sigma_b.
@@ -2375,6 +2378,31 @@ def run_chain(
             G_cg = len(cg)
             Psi0, nu0 = a_corr_spec.resolved_params(G_cg)
             a_corr_iw_params.append((Psi0, nu0))
+    if any_a_corr and any(len(cg) >= 3 for cg in a_corr_groups) \
+            and not isinstance(a_corr_spec, FixedCorrelation):
+        warnings.warn(
+            "A discrimination correlation group has three or more groups.  The "
+            "discriminations follow a joint normal truncated to positive values, "
+            "and the normalizing constant of that truncation, which depends on "
+            "the covariance matrix, is left out of the updates of its variances "
+            "and correlations.  The updates are then approximate: accurate when "
+            "the discriminations lie well above zero relative to their spread "
+            "(mean/sd of about 3 or more), biased toward smaller variances "
+            "otherwise.  Two-group blocks include the constant exactly.  See "
+            "https://github.com/Juste-mehou/irtree-0.4.0/issues/23.",
+            UserWarning, stacklevel=2,
+        )
+    elif any_a_corr and isinstance(a_corr_spec, FixedCorrelation) \
+            and any(len(cg) >= 3 for cg in a_corr_groups):
+        warnings.warn(
+            "A discrimination correlation group has three or more groups.  The "
+            "normalizing constant of the positive truncation of the joint "
+            "discrimination prior is left out of the updates of its estimated "
+            "variances (approximate; accurate when the discriminations lie well "
+            "above zero relative to their spread).  See "
+            "https://github.com/Juste-mehou/irtree-0.4.0/issues/23.",
+            UserWarning, stacklevel=2,
+        )
 
     # Pre-resolve LKJ eta for b/a correlation
     b_corr_lkj_eta = float(getattr(b_corr_spec, "eta", 1.0))
@@ -2551,6 +2579,14 @@ def run_chain(
         if est:
             # scalar hierarchical discrimination variance -> dim 1
             adapt_states[f"a.variance_{g}"] = make_adapt_state(n_warmup_eff, target=target_accept(1), evidence=_evidence)
+    # Two-group discrimination blocks under an InverseWishart prior: the
+    # conjugate draw becomes an independence proposal corrected for the
+    # truncation constant; this key reports its acceptance rate.
+    if any_a_corr and a_corr_is_iw:
+        for cg_idx_, cg_ in enumerate(a_corr_groups):
+            if len(cg_) == 2:
+                adapt_states[f"a.cov_mh_{cg_idx_}"] = make_adapt_state(
+                    n_warmup_eff, target=target_accept(1), evidence=_evidence)
 
     # Variances of correlated populations.  With Sigma = D R D and R != I the
     # full conditional of a variance involves R (see _mh_dr_variance), so the
@@ -4140,30 +4176,44 @@ def run_chain(
                 # once per stored sample (storage-time refresh), not here.
 
                 # Update Sigma_a
+                # The discriminations are a joint normal truncated to the
+                # positive orthant, so the likelihood of Sigma_a carries
+                # C(Sigma_a)^(-I), C = Pr(a > 0).  It is included exactly
+                # for two groups (_log_orthant2); for three or more it is
+                # left out (approximation; warned at setup, issue #23).
+                n_items_a = len(params["a"][cg[0]])
+
+                def _log_C_cov(S_):
+                    sd_ = np.sqrt(np.diag(S_))
+                    return _log_orthant2(mu_a_vec, np.diag(S_), S_[0, 1] / (sd_[0] * sd_[1]))
+
                 if a_corr_is_iw:
                     a_matrix = np.column_stack([params["a"][cg[k]] for k in range(G_cg)])
                     Psi0_a, nu0_a = a_corr_iw_params[cg_idx]
-                    params["a.corr_matrix"][cg_idx] = _gibbs.gibbs_Sigma_invwishart(
+                    S_prop = _gibbs.gibbs_Sigma_invwishart(
                         a_matrix, mu_a_vec, Psi0_a, nu0_a, rng,
                     )
+                    if G_cg == 2:
+                        # The conjugate draw is an independence proposal for
+                        # target = conjugate x C^(-I): accept with the ratio
+                        # of the truncation factors alone.
+                        S_curr = np.asarray(params["a.corr_matrix"][cg_idx], float)
+                        la = -n_items_a * (_log_C_cov(S_prop) - _log_C_cov(S_curr))
+                        acc_iw = math.log(max(rng.uniform(), 1e-300)) < la
+                        if acc_iw:
+                            params["a.corr_matrix"][cg_idx] = S_prop
+                        _tally(f"a.cov_mh_{cg_idx}", acc_iw)
+                    else:
+                        params["a.corr_matrix"][cg_idx] = S_prop
                 # Estimated group variances: MH on log v_k with the
                 # correlated MVN likelihood of the centred slopes,
-                #   sum_i log N(a_i - mu; 0, D R D) + log p(v_k) + log v_k.
-                # (Like the rho updates, this ignores the positive-orthant
-                # normalising constant of the truncated MVN.)
+                #   sum_i log N(a_i - mu; 0, D R D) + log p(v_k) + log v_k
+                #   - I log C(D R D)      (two groups; see above).
                 if not a_corr_is_iw:
                     A_c = (np.column_stack([params["a"][g_] for g_ in cg])
                            - mu_a_vec[None, :])
                     R_a = params["a.corr_matrix"][cg_idx]
 
-                    def _mvn_ll(vv, A_c=A_c, R_a=R_a):
-                        sd = np.sqrt(vv)
-                        S_ = R_a * np.outer(sd, sd)
-                        sign, logdet = np.linalg.slogdet(S_)
-                        if sign <= 0:
-                            return -np.inf
-                        Q = np.linalg.solve(S_, A_c.T)
-                        return -0.5 * A_c.shape[0] * logdet - 0.5 * float(np.sum(A_c.T * Q))
 
                     vv = np.array([_a_group_var(g_) for g_ in cg])
                     for k in range(G_cg):
@@ -4173,18 +4223,18 @@ def run_chain(
                         key_v = f"a.variance_{g_}"
                         st_v = adapt_states[key_v].step_size if key_v in adapt_states else 0.3
                         vprior = getattr(priors.resolve("a", a_reps[g_]), "variance", None)
-                        prop_v = vv.copy()
-                        prop_v[k] = vv[k] * math.exp(st_v * rng.standard_normal())
-                        la = ((_mvn_ll(prop_v) + _log_variance_hyperprior(prop_v[k], vprior)
-                               + math.log(prop_v[k]))
-                              - (_mvn_ll(vv) + _log_variance_hyperprior(vv[k], vprior)
-                                 + math.log(vv[k])))
-                        acc_v = math.log(max(rng.uniform(), 1e-300)) < la
-                        if acc_v:
-                            vv = prop_v
-                            params["a.variance"][g_] = float(vv[k])
-                        if key_v in adapt_states and t < adapt_until:
-                            adapt_states[key_v] = adapt_step(adapt_states[key_v], acc_v, t)
+                        # Same target and update as the trait and b
+                        # variances of a correlated population, plus the
+                        # truncation constant for two groups.
+                        extra_v = None
+                        if G_cg == 2:
+                            rho_a_ = float(np.asarray(R_a)[0, 1])
+                            extra_v = (lambda v_, rho_a_=rho_a_:
+                                       -n_items_a * _log_orthant2(mu_a_vec, v_, rho_a_))
+                        vv, acc_v = _mh_dr_variance(A_c, R_a, vv, k, vprior, st_v, rng,
+                                                    extra=extra_v)
+                        params["a.variance"][g_] = float(vv[k])
+                        _tally(key_v, acc_v)
 
                 if a_corr_is_lkj:
                     # Centre at the prior mean: the rho updates evaluate
@@ -4195,7 +4245,11 @@ def run_chain(
                     var_vec_lkj = [_a_group_var(cg[k]) for k in range(G_cg)]
                     if G_cg == 2:
                         rho_curr_a = params["a.corr_matrix"][cg_idx][0, 1]
-                        _a_lkj_prior = _a_rho_lp
+                        _vv_a = np.array(var_vec_lkj, float)
+
+                        def _a_lkj_prior(r_, _vv_a=_vv_a):
+                            # prior of rho plus the truncation factor C^(-I)
+                            return _a_rho_lp(r_) - n_items_a * _log_orthant2(mu_a_vec, _vv_a, r_)
                         key_a_rho = f"a_rho_{cg_idx}_0"
                         step_a = adapt_states[key_a_rho].step_size if key_a_rho in adapt_states else 0.1
                         rho_new_a, acc_a = _mh_rho_fisher_z(
@@ -5202,8 +5256,11 @@ def _log_trunc_normal_density(
 
     The final term depends on sigma, so multiplying by an InvGamma prior does
     not close.  Dropping it -- which is what treating this as conjugate would
-    amount to -- biases sigma^2 upward, because a wider sigma spills more mass
-    outside the bounds and the missing renormalisation never penalises it.
+    amount to -- biases sigma^2 DOWNWARD: a wider sigma puts more mass outside
+    the bounds, and without the renormalisation that mass counts against it,
+    although the truncated model moves it onto the allowed values.  (With
+    200,000 draws from N(1, 0.7^2) truncated at 0, the maximum-likelihood sd
+    is 0.700 with the term and 0.617 without.)
 
     Returns -inf if any x_i lies outside the support, or if the support has
     negligible mass under (mean, var).
@@ -5268,6 +5325,31 @@ def _log_variance_hyperprior(v: float, vprior) -> float:
                                  float(getattr(vprior, "beta", 1.0)))
 
 
+def _log_orthant2(mu: np.ndarray, var: np.ndarray, rho: float) -> float:
+    """log Pr(a_1 > 0, a_2 > 0) for (a_1, a_2) ~ N(mu, D R D), D = diag(sqrt(var)).
+
+    The normalizing constant of a bivariate normal truncated to the positive
+    quadrant.  With h_k = mu_k / sd_k it is the bivariate standard normal CDF
+    Phi_2(h_1, h_2; rho), computed exactly with Owen's T function (Owen, 1956):
+
+        Phi_2(h, k; rho) = [Phi(h) + Phi(k)] / 2 - T(h, a_h) - T(k, a_k) - delta,
+        a_h = (k - rho h) / (h sqrt(1 - rho^2)),  a_k = (h - rho k) / (k sqrt(1 - rho^2)),
+        delta = 1/2 when h k < 0, else 0.
+
+    A zero h or k is nudged to 1e-12 (the CDF is continuous there).
+    """
+    from scipy.special import owens_t, ndtr
+    h = float(mu[0]) / math.sqrt(float(var[0]))
+    k = float(mu[1]) / math.sqrt(float(var[1]))
+    h = h if h != 0.0 else 1e-12
+    k = k if k != 0.0 else 1e-12
+    r = float(np.clip(rho, -0.999999, 0.999999))
+    s = math.sqrt(1.0 - r * r)
+    val = (0.5 * (ndtr(h) + ndtr(k)) - owens_t(h, (k - r * h) / (h * s))
+           - owens_t(k, (h - r * k) / (k * s)) - (0.5 if h * k < 0 else 0.0))
+    return math.log(max(float(val), 1e-300))
+
+
 # Random-walk steps per iteration for a variance of a correlated population.
 # Each step costs one [n, G] quadratic form, negligible next to the theta and
 # b draws, and several steps bring the update close to an exact conditional
@@ -5284,6 +5366,7 @@ def _mh_dr_variance(
     step_size: float,
     rng:       np.random.Generator,
     n_steps:   int = _DR_VARIANCE_SUBSTEPS,
+    extra=None,
 ) -> tuple[np.ndarray, float]:
     """MH update of variance k of a covariance Sigma = D R D.
 
@@ -5305,7 +5388,9 @@ def _mh_dr_variance(
     available, and the callers use it).
 
     ``n_steps`` random-walk steps are taken (each a valid MH step for the
-    same target).  Returns (vv_new, acceptance rate over the steps).
+    same target).  ``extra(v)``, when given, adds a term to the log target
+    (the truncation constant of correlated discriminations).  Returns
+    (vv_new, acceptance rate over the steps).
     """
     n = X_c.shape[0]
     Lam = np.linalg.inv(R)
@@ -5316,8 +5401,9 @@ def _mh_dr_variance(
             return -np.inf
         Y = X_c / np.sqrt(v)[None, :]
         quad = float(np.sum((Y @ Lam) * Y))
-        return (-0.5 * n * math.log(vk) - 0.5 * quad
-                + _log_variance_hyperprior(vk, vprior) + math.log(vk))
+        out = (-0.5 * n * math.log(vk) - 0.5 * quad
+               + _log_variance_hyperprior(vk, vprior) + math.log(vk))
+        return out + extra(v) if extra is not None else out
 
     cur = np.array(vv, dtype=np.float64, copy=True)
     lp_cur = _log_target(cur)

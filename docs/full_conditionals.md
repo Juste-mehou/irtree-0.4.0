@@ -599,7 +599,11 @@ Cycling $k = 1, \ldots, G$ (vectorized over items, `truncnorm_draw`) is a valid 
 
 **Group variances and the correlation.** Under an LKJ (or fixed) `a.correlation`, $\Sigma_a = D R D$ with $D$ the group SDs. When the slopes use the package-default prior, each correlated group's variance is estimated with a Half-Normal(0, 0.5) prior on its SD (MH on $\log v$ with the MVN likelihood of the centred slopes): held fixed at 0.5, the variances would push $\rho$ toward $\pm 1$ whenever the slopes vary less than that. The correlation update (§3.3) evaluates $\mathcal{N}(0, DRD)$ on the slopes **centred at the prior mean** $\mu_a$; raw slopes near 1 would read as strong co-movement.
 
-**A stated approximation.** The truncated MVN prior has normalizing constant $\Pr_{\Sigma_a}(a_i > 0)$, which depends on $\Sigma_a$. The updates of the a-correlation, of the correlated group variances and of an Inverse-Wishart $\Sigma_a$ ignore it, so they target the posterior of the untruncated hyperparameters. The effect is small when $\mu_a$ is several prior SDs above 0 and grows as the prior puts mass near 0. (The uncorrelated a-group variance of §4a does include its normalizer.)
+**The orthant normalizer.** The truncated MVN prior has normalizing constant $C(\Sigma_a) = \Pr_{\Sigma_a}(a_i > 0)$. It cancels from the draws of $a$, but the likelihood of $\Sigma_a$ is $\prod_i \mathcal{N}(a_i; \mu_a, \Sigma_a) \times C(\Sigma_a)^{-I}$, so it enters every update of the variances and the correlation.
+
+- **Two groups (exact).** $C = \Phi_2(\mu_1/\sigma_1, \mu_2/\sigma_2; \rho)$, computed with Owen's T (`_log_orthant2`). The variance MH adds $-I \log C$ to its target; the $\rho$ update (§3.3) adds it to the log prior of $\rho$; under an Inverse-Wishart prior the conjugate draw becomes an independence proposal accepted with probability $\min\{1, [C(\Sigma_a)/C(\Sigma_a^{*})]^{I}\}$ (acceptance key `a.cov_mh_{cg}`).
+- **Three or more groups (approximation, warned).** $C$ is a $G$-dimensional orthant probability with no closed form and is left out, so these updates target the posterior of the untruncated hyperparameters. Leaving it out biases the variances **downward**; the effect is small when $\mu_a$ is several SDs above 0 and grows with the number of items. `run_chain` warns; see issue #23.
+- The uncorrelated a-group variance of §4a includes its normalizer $\Phi(\mu_a/\sigma_a)^{-I}$.
 
 **Connection to §2.12.** The likelihood algebra is the same with $d_{pir}$ in the role of the slope; the difference is the positive orthant, which is why the draw is componentwise.
 
@@ -615,7 +619,7 @@ When an `InverseWishartPrior` is used for `theta.correlation`, `b.correlation`, 
 
 - **theta.correlation**: $x_j = \theta_p$ restricted to the dimensions of one correlation block, $N = P$, $\mu_0 = \mathbf{0}$; one draw per block, and the block's $\sigma^2_d$ are read from the diagonal.
 - **b.correlation**: $x_j = b_i$, $N = I$, $\mu_0 = \mathbf{0}$.
-- **a.correlation** (TruncNormal): $x_j = a_i$, $N = I$, $\mu_0 = \mu_a$ (prior mean); this ignores the orthant normalizer (§2.13).
+- **a.correlation** (TruncNormal): $x_j = a_i$, $N = I$, $\mu_0 = \mu_a$ (prior mean). The draw is then a proposal: two groups correct it for the orthant normalizer, three or more leave the normalizer out (§2.13).
 
 **Scatter matrix.** $S = \sum_{j=1}^{N}(x_j - \mu_0)(x_j - \mu_0)^{\top}$.
 
@@ -926,7 +930,7 @@ variances take the Gibbs path with no warning.
 
 **Other variances estimated by MH.** (i) The variances of a-correlation groups under an
 LKJ or fixed `a.correlation`, estimated by default with a Half-Normal(0, 0.5) prior on
-the SD (§2.13); their MVN likelihood ignores the orthant normalizer. (ii) Any variance
+the SD (§2.13); their target includes the orthant normalizer for two groups and leaves it out for three or more (§2.13). (ii) Any variance
 whose hyperprior is a `HalfNormalPrior` (§4).
 
 ------------------------------------------------------------------------
