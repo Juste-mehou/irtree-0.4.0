@@ -103,6 +103,16 @@ All notable changes to `irtree` are documented here. The format follows
   approximation and `run_chain` warns (issue #23). The docstring of
   `_log_trunc_normal_density` had the direction of the bias reversed; leaving
   the constant out biases the variance downward.
+- **Setup warnings with several chains.** `run_chain` raises its warnings
+  during setup, and `irtree_fit` runs several chains in worker processes, so
+  those warnings never reached the caller's warning filters (recording or an
+  "error" filter saw nothing) and printed once per chain, or not at all in
+  some notebooks. The setup depends only on the inputs, so `irtree_fit` now
+  runs it alone in the calling process (`run_chain(..., _setup_only=True)`,
+  no iteration, milliseconds), raises each distinct warning once, at the
+  caller's line, before any chain starts, and the chains ignore exactly those
+  warnings. An "error" filter now stops the fit before any chain starts. The
+  draws are unchanged for a given seed (tested).
 - **Variances of correlated traits and of correlated b-groups.** With
   `Sigma = D R D` and `R != I` (an estimated LKJ correlation, the default for
   two or more dimensions, or a fixed non-zero one), each estimated trait
