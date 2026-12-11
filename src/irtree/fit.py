@@ -37,6 +37,14 @@ function, all objects passed to the worker must be picklable.
 ``_chain_worker`` is a module-level function (not a closure or lambda)
 so it pickles correctly.
 
+A warning raised inside a worker process never reaches the caller's
+warning filters.  run_chain raises its warnings during setup, before the
+first iteration, from the inputs alone, so every chain raises the same
+ones.  Before starting several chains, irtree_fit therefore runs the setup
+alone in the calling process and raises each distinct warning once, there;
+the chains then ignore exactly those warnings.  Under an "error" warning
+filter the fit stops before any chain starts.
+
 PLOT POLICY
 -----------
 No method ever calls ``plt.show()``.  All plot methods return
@@ -58,6 +66,7 @@ import base64
 import io
 import math
 import os
+import re
 import sys
 import textwrap
 import time
@@ -77,9 +86,52 @@ def _chain_worker(args: dict):
 
     Accepts a single dict of kwargs so the function signature stays stable
     across Python versions and pickle works without issue.
+
+    ``args["_shown_warnings"]`` (optional) lists the (category, message)
+    pairs that irtree_fit already raised in the calling process
+    (see :func:`_raise_setup_warnings`); the chain ignores exactly those,
+    so they are not repeated once per chain.  Any other warning passes.
     """
     from irtree.mcmc_sampler import run_chain
-    return run_chain(**args)
+    args = dict(args)
+    shown = args.pop("_shown_warnings", ())
+    if not shown:
+        return run_chain(**args)
+    with warnings.catch_warnings():
+        for category, text in shown:
+            warnings.filterwarnings("ignore", message=re.escape(text) + r"\Z",
+                                    category=category)
+        return run_chain(**args)
+
+
+def _raise_setup_warnings(args: dict) -> list:
+    """Raise the setup warnings of the chains once, here, before they start.
+
+    run_chain raises its warnings during setup, before the first iteration,
+    and they depend only on the inputs (tree, node models, priors,
+    constraints, run settings), never on the seed: every chain raises the
+    same ones.  Raised inside worker processes, they would never reach the
+    caller's warning filters, and would print once per chain.  This runs the
+    setup alone (``_setup_only=True``, no iteration) in the calling process,
+    records its warnings, and raises each distinct one under the caller's
+    filters, pointing at the caller's line.  Under an "error" filter the fit
+    therefore stops before any chain starts.
+
+    Returns the (category, message) pairs raised, for the workers to ignore.
+    """
+    from irtree.mcmc_sampler import run_chain
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        run_chain(**{**args, "progress": False, "_setup_only": True})
+    shown = []
+    for w in rec:
+        key = (w.category, str(w.message))
+        if key not in shown:
+            shown.append(key)
+    for category, text in shown:
+        # stacklevel 3: this function, irtree_fit, the caller.
+        warnings.warn(text, category, stacklevel=3)
+    return shown
 
 
 # ---------------------------------------------------------------------------
@@ -847,9 +899,15 @@ def irtree_fit(
 
     # --- Run chains (parallel or sequential) ---
     if n_chains == 1:
-        # Sequential: avoid subprocess overhead for a single chain
+        # Sequential: avoid subprocess overhead for a single chain.  Its
+        # setup warnings are raised here, before the first iteration.
         results = [_chain_worker(worker_args[0])]
     else:
+        # Raise the setup warnings once, in this process, before any chain
+        # starts; the chains then skip exactly those.
+        shown = _raise_setup_warnings(worker_args[0])
+        for args in worker_args:
+            args["_shown_warnings"] = shown
         n_workers = max_workers or min(n_chains, os.cpu_count() or n_chains)
         results   = [None] * n_chains
         try:

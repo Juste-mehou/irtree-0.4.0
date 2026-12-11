@@ -1764,6 +1764,7 @@ def run_chain(
     progress_min_interval: float = 0.5,
     progress_label: str = "",
     print_every: int | None = None,
+    _setup_only: bool = False,
 ) -> MCMCResult:
     """Run one MCMC chain.
 
@@ -1838,6 +1839,12 @@ def run_chain(
     print_every : report every print_every iterations and at the last one.
                   None (default) gives about ten reports per run
                   (every ceil(n_iter / 10) iterations).
+    _setup_only : internal.  If True, run every setup step, including its
+                  checks and warnings, and return None before the first
+                  iteration.  irtree_fit uses it to raise the setup warnings
+                  once, in the calling process, before it starts the chains.
+                  The setup depends only on the inputs, never on the seed,
+                  so every chain would raise the same warnings.
 
     Notes on sampler paths activated by prior/constraints choices
     -------------------------------------------------------------
@@ -2655,6 +2662,10 @@ def run_chain(
         d for d in range(D)
         if all(dispatch[_r].is_augmentable for _r in dim_to_nodes[d])
     ]
+
+    if _setup_only:
+        # Setup is complete and its warnings have been raised; no iteration runs.
+        return None
 
     _reporter = ProgressReporter(
         n_iter=n_iter, n_warmup=n_warmup, enabled=progress,
