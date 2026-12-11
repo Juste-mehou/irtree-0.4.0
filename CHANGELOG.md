@@ -29,7 +29,9 @@ All notable changes to `irtree` are documented here. The format follows
   random paths). The text wizard shows an example under the question only if
   it fits on one line and is not the default; otherwise on `?`. Number lists
   accept the `value*count` shorthand (`2*5, 3*3`).
-- Text wizard sessions: resuming a finished session opens the review, where
+- Text wizard sessions: every session starts with its status (file, answers
+  saved, next section) and the commands, and `help` shows them again;
+  resuming a finished session opens the review, where
   `goto` changes any answer; the resume menu and a `forget` command delete
   the saved answers; `goto` takes a `summary` line number or an id asked per
   node; `back` works across a resume; a session needs again only the supplied

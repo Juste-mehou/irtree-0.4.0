@@ -130,6 +130,8 @@ mapping matrix laid out as a table) is behind `?`:
    e.g. 0    (the categories in 'responses' run from 0 to 2)
 ```
 
+Every session, new or resumed, starts with where it stands (the saved file,
+how many answers, what comes next) and the commands; `help` shows them again.
 At any question: `?` explains it (with the full example), `back` returns to
 the previous one, `summary` lists your answers with numbers, `goto Q5.1` (or
 `goto 12`) jumps to an answer to change it, `exit` saves and leaves, `forget`

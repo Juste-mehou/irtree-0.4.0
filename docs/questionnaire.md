@@ -115,7 +115,10 @@ decides where each part goes. The rule for the text wizard:
 A notebook form or web page applies its own rule to the same content (the
 example as a field's placeholder, `?` as an expandable panel).
 
-**Leaving, coming back, changing an answer.** The answers are saved, with the
+**Leaving, coming back, changing an answer.** Every session, new or resumed,
+starts with its status (the file, how many answers are saved, the next
+section) and the commands, including the few Python calls needed before and
+after the wizard; `help` shows them again at any question. The answers are saved, with the
 order they were given in, to `.irtree_session.json` in the working folder (or
 `path=`); data are not saved, only the names of the supplied tables the
 answers use. `exit` saves and leaves; calling `irtree.wizard()` again offers

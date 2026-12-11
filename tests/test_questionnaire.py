@@ -456,6 +456,20 @@ def test_wizard_back_works_after_resume(tmp_path):
     assert "This is the first question." not in after and "[Q0.2a]" in after
 
 
+def test_every_session_starts_with_status_and_commands(tmp_path):
+    path, t = str(tmp_path / "s.json"), _tables()
+    s = Script({"Q0.1": ["1"], "Q0.2": ["help", "exit"]})
+    wizard(t, path=path, input=s.input, print=s.print)
+    first = "\n".join(s.out)
+    assert f"Session: new; answers are saved to {path}" in first
+    assert first.count("forget  delete the saved answers") == 2          # at the start and on help
+    s = Script({"Q0.2": ["exit"]}, entry="1")
+    wizard(t, path=path, input=s.input, print=s.print)
+    again = "\n".join(s.out)
+    assert f"Session: {path}, 1 answer saved; next: Section 0: the tree" in again
+    assert "result.fit(), print(result.code)" in again
+
+
 def test_text_wizard_quick_reference():
     s = Script({}, entry="2")
     assert wizard(input=s.input, print=s.print, resume=False) is None

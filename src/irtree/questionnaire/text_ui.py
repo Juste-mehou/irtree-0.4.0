@@ -4,11 +4,13 @@ Interface A: the questionnaire as text prompts (notebook, VS Code or terminal).
     result = irtree.wizard(tables={"responses": df})
     fit = result.fit()            # or copy result.code into a cell
 
-At every question: Enter keeps the shown default, ``back`` returns to the
-previous question, ``?`` explains the question (with an example), ``summary``
-lists the answers with numbers, ``goto <id or number>`` jumps to a question,
-``exit`` saves and leaves (call ``irtree.wizard()`` again to resume or change
-answers), ``forget`` deletes the saved answers and leaves.
+Every session, new or resumed, starts with where it stands (the file, the
+answers saved, what comes next) and the commands (``COMMANDS``): Enter keeps
+the shown default, ``back`` returns to the previous question, ``?`` explains
+the question (with an example), ``summary`` lists the answers with numbers,
+``goto <id or number>`` jumps to a question, ``exit`` saves and leaves (call
+``irtree.wizard()`` again to resume or change answers), ``forget`` deletes the
+saved answers and leaves, ``help`` shows the block again.
 
 What is shown where (``_placement``): a question always shows what is needed
 to answer it (the prompt, how to answer when it is not obvious, the choices,
@@ -52,8 +54,35 @@ Quick reference (the IRTree model object; see the README for the functions)
 Run irtree.wizard() again whenever you want the guided questions.
 """
 
-HELP = ("At any question: Enter keeps the default · back · ? explains, with an example · summary\n"
-        "goto <id or summary line> · exit saves and leaves · forget deletes the saved answers and leaves")
+COMMANDS = """\
+At any question:
+  Enter    keep the default or current answer
+  ?        explain this question, with an example
+  back     previous question
+  summary  your answers, numbered
+  goto 12  change answer 12 of the summary (or goto Q5.1)
+  exit     save and leave        forget  delete the saved answers and leave
+  help     show this again
+
+In Python:
+  irtree.wizard()                          resume, or change answers later
+  irtree.wizard(tables={"responses": df})  use tables you have in memory
+  result.fit(), print(result.code)         run the model, see its code"""
+
+
+def _status(form: Form, path: str) -> str:
+    """Where the session stands: new, or how many answers are saved and what comes next."""
+    if not form.answers:
+        return f"Session: new; answers are saved to {path} when you exit or finish"
+    nxt = form.next()
+    where = SECTIONS[nxt.section] if nxt is not None else "nothing left to answer"
+    n = len(form.answers)
+    return f"Session: {path}, {n} answer{'s' if n != 1 else ''} saved; next: {where}"
+
+
+def _start_block(form: Form, path: str) -> str:
+    """Shown at the start of every session and by ``help``."""
+    return f"{_status(form, path)}\n\n{COMMANDS}"
 
 #: An example longer than this (the whole line) moves from under the question to ``?``.
 EXAMPLE_WIDTH = 100
@@ -232,7 +261,8 @@ def wizard(tables: dict | None = None, *, resume: bool = True, path: str = ".irt
             out(QUICK_REFERENCE)
             return None
         form = Form(tables=tables)
-    out(HELP)
+    out("")
+    out(_start_block(form, path))
 
     history = form.history                      # saved with the answers, so back works after a resume
     forced: str | None = None
@@ -283,6 +313,9 @@ def wizard(tables: dict | None = None, *, resume: bool = True, path: str = ".irt
             continue
         if low == "summary":
             out(form.summary())
+            continue
+        if low == "help":
+            out(_start_block(form, path))
             continue
         if low.startswith("goto"):
             ref = text[4:].strip()
