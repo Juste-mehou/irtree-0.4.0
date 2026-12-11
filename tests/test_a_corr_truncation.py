@@ -86,7 +86,9 @@ def test_variance_update_targets_the_truncated_posterior():
     m_noC, _ = _grid_stats(grid, np.array([logp(g, False) for g in grid]))
     assert m_C > m_noC + 0.5 * sd_C          # the constant matters here
 
-    extra = lambda v: -n * ms._log_orthant2(MU, v, rho)
+    def extra(v):
+        return -n * ms._log_orthant2(MU, v, rho)
+
     vv, draws = var_true.copy(), []
     for _ in range(20000):
         vv, _ = ms._mh_dr_variance(A_c, R, vv, 0, vp, 0.5, rng, extra=extra)
@@ -103,7 +105,8 @@ def test_rho_update_targets_the_truncated_posterior():
     A = _truncated_slopes(rng, 40, var, rho_true)
     A_c, n = A - MU, A.shape[0]
     lp_prior = ms._corr_log_prior_fn(LKJPrior(eta=1.0))
-    prior_C = lambda r: lp_prior(r) - n * ms._log_orthant2(MU, var, r)
+    def prior_C(r):
+        return lp_prior(r) - n * ms._log_orthant2(MU, var, r)
 
     def loglik(r):
         sd = np.sqrt(var)
