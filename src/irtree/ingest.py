@@ -136,10 +136,14 @@ def _expand_formula(
     term cannot be dummy-coded and will raise; encode categorical missingness
     explicitly (an explicit level) or pre-expand that factor.
 
-    The automatically-added intercept is dropped by default (``drop_intercept``)
-    because the latent trait mean and the item difficulty already absorb a
-    constant; a covariate-design intercept would be redundant with them. Pass
-    ``drop_intercept=False`` to keep it.
+    The intercept that patsy adds to each formula is dropped by default
+    (``drop_intercept``), so that formulas for two grains do not bring two
+    constants to a node, where only their sum would be identified. A node with
+    covariates still needs one intercept: the trait mean and the item-location
+    mean are both fixed, so without one the gap between them has no parameter
+    of its own and the coefficients absorb it (identification section of the
+    paper). Add a column of ones to one covariate table, or pass
+    ``drop_intercept=False`` when only one grain has a formula.
     """
     try:
         from patsy import NAAction, dmatrix
@@ -593,8 +597,12 @@ def load_data(
     formulas : dict, optional
         ``{"X": "...", "Q": "...", "W": "..."}`` patsy formulas per grain.
     drop_intercept : bool
-        Drop patsy's automatic intercept from covariate designs (default True;
-        the latent mean and item difficulty already carry a constant).
+        Drop the intercept that patsy adds to each formula (default True), so
+        that formulas for two grains do not bring two intercepts. A node with
+        covariates still needs one intercept, because the trait mean and the
+        item-location mean are both fixed: include a column of ones in one
+        covariate table, or pass ``drop_intercept=False`` when only one grain
+        has a formula.
     categories_start : int
         Required (no default): 1 if responses are coded 1..K, 0 if 0..K-1.
         Forwarded to ``expand_data``, which explains why it has no default.

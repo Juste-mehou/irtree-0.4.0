@@ -734,7 +734,9 @@ def center_covariates(
     mean), so an uncentered covariate shifts every trait or location of the
     node it enters and its effect trades off with them.  Centering removes
     that: each coefficient keeps its meaning (an effect per unit), and only the
-    intercept, which irtree does not estimate separately, changes.
+    intercept changes.  irtree estimates an intercept only when the covariates
+    include a column of ones, which centering leaves unchanged; a node with
+    covariates should have one, because both means are fixed.
 
     ``scale=True`` also divides by the standard deviation (standardizing).  To
     scale without centering, use ``scale_covariates``.
