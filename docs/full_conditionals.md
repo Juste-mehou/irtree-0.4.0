@@ -865,7 +865,7 @@ $$\log \pi(v_u) = \ell_u^\top v_u - \tfrac12 v_u^\top \Lambda_u v_u + \sum_{r \t
 
 ### 3.5 Groups that mix probit and logit members
 
-A parameter can be shared by a probit node and a logit node (a shared trait, a shared $b$ or $a$ group, a pooled coefficient). Its full conditional is then the product of both nodes' likelihoods with the prior. Given $Z$ at the probit members, their part is the exact Gaussian term of §2 (it does not need to be sampled around); the logit members' part is their log-likelihood. So the target is
+A parameter can be shared by a probit node and a logit node (a shared $b$ or $a$ group, a pooled coefficient). A trait cannot: a dimension with both links is refused (#33), although the updates below would cover it. Its full conditional is then the product of both nodes' likelihoods with the prior. Given $Z$ at the probit members, their part is the exact Gaussian term of §2 (it does not need to be sampled around); the logit members' part is their log-likelihood. So the target is
 
 $$\log \pi(v) = \underbrace{\ell^\top v - \tfrac12 v^\top\Lambda v}_{\text{prior + probit members' latent terms}} + \underbrace{\sum_{r\ \text{logit}} \log p(Y^*_r \mid v, \ldots)}_{\text{logit members}},$$
 

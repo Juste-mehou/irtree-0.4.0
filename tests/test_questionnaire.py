@@ -16,7 +16,13 @@ import pytest
 import irtree
 from irtree.questionnaire import AnswerError, Form, parse_text, wizard
 from irtree.questionnaire.compile import run
-from tests._questionnaire_paths import check_example, make_tables, random_path, run_path
+from tests._questionnaire_paths import (
+    check_example,
+    make_tables,
+    mixed_link_refusal,
+    random_path,
+    run_path,
+)
 
 pytestmark = pytest.mark.fast
 
@@ -375,4 +381,4 @@ def test_text_wizard_quick_reference():
 @pytest.mark.parametrize("seed", range(12))
 def test_random_paths_fit_or_are_refused(seed):
     kind, info = run_path(random_path(seed))
-    assert kind == "fitted", [p.message for p in info]
+    assert kind == "fitted" or mixed_link_refusal(kind, info), [p.message for p in info]

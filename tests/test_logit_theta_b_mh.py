@@ -117,8 +117,8 @@ def test_logit_rasch_theta_mixes():
 
 
 @pytest.mark.slow
-def test_theta_shared_by_logit_and_probit_nodes():
-    """ERS tree: theta_2 is shared by a logit (node 2) and a probit (node 3) node."""
+def test_theta_shared_by_two_logit_nodes():
+    """ERS tree: theta_2 is shared by the logit nodes 2 and 3; node 1 is probit."""
     rng = np.random.default_rng(0)
     P, I = 500, 20
     spec = irtree.ers_tree()
@@ -126,11 +126,11 @@ def test_theta_shared_by_logit_and_probit_nodes():
     b1, b2, b3 = rng.normal(0, .7, I), rng.normal(.5, .7, I), rng.normal(.5, .7, I)
     pos = rng.random((P, I)) < norm.cdf(t1[:, None] - b1)
     ext_neg = rng.random((P, I)) < _sig(t2[:, None] - b2)
-    ext_pos = rng.random((P, I)) < norm.cdf(t2[:, None] - b3)
+    ext_pos = rng.random((P, I)) < _sig(t2[:, None] - b3)
     Y = np.where(pos, np.where(ext_pos, 4, 3), np.where(ext_neg, 1, 2))
     d = expand_data(Y, spec, categories_start=1)
     res = _fit(d, spec, [irtree.ProbitRaschNode(), irtree.LogitRaschNode(),
-                         irtree.ProbitRaschNode()])
+                         irtree.LogitRaschNode()])
     nm, ch = res.param_names, res.chain
     tc = [i for i, n in enumerate(nm) if n.startswith("theta_2&3_")]
     assert np.corrcoef(ch[:, tc].mean(0), t2)[0, 1] > 0.85

@@ -182,6 +182,12 @@ def random_path(seed: int, on_question=None) -> Form:
     return form
 
 
+def mixed_link_refusal(kind, info) -> bool:
+    """The one refusal a random path may meet: probit and logit nodes on one
+    dimension (#33), named at review before the run."""
+    return kind == "refused" and len(info) == 1 and "is driven through a probit link" in info[0].message
+
+
 def run_path(form: Form):
     """('refused', problems) or ('fitted', fit); raises on anything else."""
     problems = [p for p in form.problems() if p.level == "error"]

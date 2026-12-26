@@ -57,6 +57,14 @@ All notable changes to `irtree` are documented here. The format follows
   NumPy array [chains, draws, parameters].
 
 ### Changed
+- A latent dimension driven through both a probit and a logit link is refused
+  with a `NotImplementedError`: the two links measure the trait in units that
+  differ by a factor of about 1.7, and the package does not rescale between
+  them yet (#33). Different dimensions can still use different links.
+- The warning that the scale of a dimension is identified only by the prior on
+  the discriminations is now raised whenever the theta variance is estimated
+  on a dimension whose nodes all have discriminations, not only under an
+  inverse-Wishart prior.
 - The mean of the item locations is estimated by default, one per location
   group, with a N(0, 5) hyperprior (#31): the default b prior is now
   `NormalPrior(mean=NormalPrior(0, 5), variance=InvGammaPrior(1, 1))`. The

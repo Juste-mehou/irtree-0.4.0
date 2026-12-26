@@ -60,7 +60,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from typing import Any
 
-from irtree.constraints import Constraints
+from irtree.constraints import Constraints, check_dimension_links
 from irtree.data_prep import PreparedData
 from irtree.node_models import NODE_TYPES, NodeModel, make_node
 from irtree.priors import Priors, build_default_priors
@@ -400,6 +400,7 @@ class IRTree:
         if self._data is None:
             raise RuntimeError("no data set: call .data(...).")
         self._check_node_count()
+        check_dimension_links(self.spec, self.node_models)
         self._check_cov_refs(strict=True)
         # building priors/constraints runs their own validation
         self._build_priors()

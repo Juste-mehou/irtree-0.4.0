@@ -609,6 +609,31 @@ class Constraints:
 # Per-parameter compatibility checkers
 # ---------------------------------------------------------------------------
 
+def check_dimension_links(spec, node_models: list) -> None:
+    """Refuse a latent dimension driven through both a probit and a logit link.
+
+    Phi(x) is close to L(1.702 x), so the two links measure a trait in units
+    that differ by a factor of about 1.7.  Without an explicit scale factor
+    one trait (and its person coefficients) cannot be read in both units.
+    Custom nodes have no declared link and are not checked.  Dimensions with
+    different links in one tree are fine (#33).
+    """
+    dims = getattr(spec, "dim_to_nodes", None)
+    if dims is None:
+        return
+    for d, nodes in enumerate(dims, start=1):
+        by_link = {lk: [r + 1 for r in nodes if getattr(node_models[r], "link", None) == lk]
+                   for lk in ("probit", "logit")}
+        if by_link["probit"] and by_link["logit"]:
+            raise NotImplementedError(
+                f"latent dimension {d} is driven through a probit link at node(s) "
+                f"{by_link['probit']} and a logit link at node(s) {by_link['logit']}. "
+                "The two links measure the trait in units that differ by a factor of "
+                "about 1.7, and the package does not rescale between them yet. Use one "
+                "link at all the nodes of a dimension; different dimensions can use "
+                "different links.")
+
+
 def _check_b_compatible(grp, node_models, attr_name, gi):
     """b-sharing: all nodes must have same n_outcomes and pseudo_item_outcomes."""
     nms = [node_models[n - 1] for n in grp]

@@ -177,7 +177,7 @@ from scipy.special import ndtri as _Phi_inv
 import irtree.data_prep as _dp
 import irtree.gibbs_samplers as _gibbs
 import irtree.mcmc_adapt as _mcmc_adapt
-from irtree.constraints import NO_CONSTRAINTS
+from irtree.constraints import NO_CONSTRAINTS, check_dimension_links
 from irtree.data_prep import PreparedData
 from irtree.likelihood import init_cache, recompute_node
 from irtree.mcmc_adapt import adapt_step, make_adapt_state, target_accept
@@ -2082,6 +2082,8 @@ def run_chain(
     # never called, so violations went unchecked.
     if constraints is not None and spec is not None:
         constraints.validate(spec, node_models)
+    # One link per latent dimension (probit and logit units differ by ~1.7).
+    check_dimension_links(spec, node_models)
 
     # Discriminating probit GRM nodes with shared or correlated a or
     # thresholds stay on the MH path (run-local copies; see the helper).
@@ -2571,21 +2573,26 @@ def run_chain(
     corr_spec    = _resolve_corr_spec()
     is_estimated_corr = not isinstance(corr_spec, FixedCorrelation)
     using_invwishart_theta = isinstance(corr_spec, InverseWishartPrior)
-    if using_invwishart_theta and any(
-            all(node_models[r_].has_discrimination for r_ in nodes_)
-            for nodes_ in dim_to_nodes):
-        warnings.warn(
-            "InverseWishartPrior on theta.correlation estimates the theta "
-            "variances, so on dimensions with free discriminations the scale "
-            "of theta and the slopes trade off (a -> c a, theta -> theta / c) "
-            "and is identified only by the a prior.  Use LKJPrior (the "
-            "default; theta variances then follow the theta prior, fixed at "
-            "1 by default on those dimensions) or fix the slopes' scale "
-            "another way.",
-            UserWarning, stacklevel=2)
-
     _th_blocks, _th_pairs, _th_tri = _theta_corr_blocks(constraints, D)
     _th_free_dims = [d_ for d_ in range(D) if not any(d_ in b_ for b_ in _th_blocks)]
+
+    # Scale: on a dimension whose nodes all have discriminations, an estimated
+    # theta variance (inverse-Wishart, or any prior on the variance) and the
+    # slopes trade off, whatever the family of the variance prior.
+    _scale_free = [d_ + 1 for d_ in range(D)
+                   if all(node_models[r_].has_discrimination for r_ in dim_to_nodes[d_])
+                   and ((using_invwishart_theta and d_ not in _th_free_dims)
+                        or isinstance(getattr(priors.resolve("theta", dim_to_nodes[d_][0]),
+                                              "variance", None), PriorSpec))]
+    if _scale_free:
+        warnings.warn(
+            f"The theta variance is estimated on latent dimension(s) {_scale_free}, "
+            "whose nodes all have discriminations.  The scale of theta and the "
+            "slopes then trade off (a -> c a, theta -> theta / c), and the scale is "
+            "identified only by the a prior.  Fix the theta variance at 1 (the "
+            "default on those dimensions, with the default LKJPrior on "
+            "theta.correlation).",
+            UserWarning, stacklevel=2)
 
     def _theta_Sigma():
         """Covariance of theta_p used by every theta draw: D R D (LKJ/fixed),
