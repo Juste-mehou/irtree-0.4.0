@@ -179,6 +179,7 @@ headless for CI.
 
 ## Documentation
 
+- `docs/user_guide.md` — how to specify, fit and read a model (start here)
 - `docs/architecture.md` — the design reference (sampler architecture, module map)
 - `docs/full_conditionals.md` — full derivation of every Gibbs/MH full conditional
 - `docs/TESTING.md` — the testing framework (three axes, tiers, coverage logic)

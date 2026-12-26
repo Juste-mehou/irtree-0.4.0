@@ -340,8 +340,9 @@ class IRTreeFit:
         already on the logit scale.  Because the rescaling is linear with a
         positive factor, means, SDs, quantiles and HDIs convert exactly and
         n_eff is unchanged.  The values are *logistic-equivalent*, not logit
-        estimates: a logit refit differs by about 1-3% (the links differ in
-        the tails).
+        estimates: a logit refit usually differs by 1-3%, and by more
+        (about 5% for locations) at a node with a rare outcome, because the
+        links differ in the tails.
 
         Returns
         -------

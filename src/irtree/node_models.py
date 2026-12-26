@@ -92,9 +92,9 @@ was meant to close. The sampler then draws one pooled beta for the
 group instead of one per node. The same applies to ``item_covariates``
 across a shared b-group (``Constraints(b_shared=...)``).  Coefficients are
 therefore keyed by group, not by node: ``beta_g``, ``kappa_g``, ``gamma_g``
-with g the node's x-, q- or w-group (``Constraints(beta_shared=...,
-kappa_shared=..., gamma_shared=...)`` pool them explicitly). This is
-validated by ``data_prep.resolve_covariate_indices()``, not here — this
+with g the node's x-, q- or w-group.  beta and kappa are pooled by the shared
+trait and the shared locations; gamma only by ``Constraints(gamma_shared=...)``.
+This is validated by ``data_prep.resolve_covariate_indices()``, not here — this
 module only declares the selection, it doesn't know about other nodes.
 
 The ``offset`` argument on ``log_prob``
@@ -380,16 +380,15 @@ class NodeModel(ABC):
         y_star  : ndarray [P × I]  observed pseudo-responses
         theta_r : ndarray [P]      person trait parameters
         b_r     : ndarray or NodeBParams  item difficulty / threshold parameters
-        a_r     : ndarray [I] or None     discrimination (2PL/3PL only)
+        a_r     : ndarray [I] or None     discrimination (nodes with slopes)
         c_r     : ndarray [I] or None     guessing (3PL only)
         offset  : ndarray [P × I] or None
             Covariate adjustment added to the linear predictor before the
             CDF is evaluated::
 
-                eta_full[p, i] = (theta_p - b_i) + offset[p, i]
+                eta[p, i] = a_i * ((theta_p - b_i) + offset[p, i])
 
-            When None (default) the code path is identical to the
-            pre-covariate behaviour — no overhead, no branching cost.
+            None (default) means the node has no covariates.
         """
 
 
@@ -402,8 +401,9 @@ class ProbitRaschNode(NodeModel):
 
     Pr(Y*=1 | theta, b) = Phi(theta - b)
 
-    Supports full Albert-Chib augmentation: theta, b, sigma2 are all
-    drawn via exact Gibbs.
+    Supports full Albert-Chib augmentation: theta and b are drawn via exact
+    Gibbs, and so is sigma2 unless the trait is correlated with another (LKJ or
+    fixed correlation), when sigma2 is updated by MH.
     """
 
     link = "probit"
@@ -447,7 +447,7 @@ class LogitRaschNode(NodeModel):
 
 
 # ---------------------------------------------------------------------------
-# Probit 2PL (Gibbs for theta/b, MH for a)
+# Probit 2PL (Gibbs for theta, b and a; MH for a under a LogNormal prior)
 # ---------------------------------------------------------------------------
 
 class ProbitTwoPLNode(NodeModel):
@@ -652,7 +652,8 @@ class GRMNode(NodeModel):
 
            GRMNode(n_outcomes=2)
 
-       Mathematically identical to ``ProbitRaschNode``.  Provided so
+       Without discriminations, identical to ``ProbitRaschNode`` (to
+       ``LogitRaschNode`` with ``link='logit'``).  Provided so
        that a pure-binary test can be upgraded to mixed without changing
        the class.  ``b_r`` is a plain ``[I]`` array.
 
@@ -727,8 +728,8 @@ class GRMNode(NodeModel):
         moves (a_i, τ_i) by MH with Z integrated out and keeps the exact
         updates of θ and the coefficients (see Augmentation); a *binary* one
         stays on the exact 2PNO Gibbs path.  Under logit it is always MH.
-        Identify the latent scale (e.g. fix the θ variance) when slopes are
-        free.
+        When every node of the dimension has free slopes, the default priors
+        fix the θ variance at 1, which identifies the latent scale.
     """
 
     link = "probit"
@@ -871,7 +872,7 @@ class GRMNode(NodeModel):
 
     def log_prob(self, y_star, theta_r, b_r, a_r=None, c_r=None,
                  offset=None):
-        """Log-probability under the probit GRM.
+        """Log-probability under the GRM, for the node's link.
 
         Parameters
         ----------
@@ -1029,7 +1030,8 @@ class GPCMNode(NodeModel):
     Supports three usage modes (same pattern as ``GRMNode``):
 
     1. **Homogeneous polytomous**: ``GPCMNode(n_outcomes=3)``
-    2. **Homogeneous binary**: ``GPCMNode(n_outcomes=2)`` — reduces to PCM/logit Rasch
+    2. **Homogeneous binary**: ``GPCMNode(n_outcomes=2)`` — the logit 2PL
+       (logit Rasch with ``discrimination=False``)
     3. **Mixed**: ``GPCMNode(pseudo_item_outcomes=np.array([2,3,2,3]))``
 
     For M ordered outcomes Y* ∈ {0, 1, ..., M-1} and M-1 step difficulties
@@ -1169,7 +1171,7 @@ class GPCMNode(NodeModel):
         """GPCM log-probability for a homogeneous item set (uniform M).
 
         Works for M=2 (binary case: one step difficulty per item, [I] array,
-        equivalent to logit Rasch) as well as M>=3 ([I, M-1] array).
+        the logit 2PL, or logit Rasch when a_i = 1) as well as M>=3 ([I, M-1] array).
         """
         M = self.n_outcomes
         P = theta_r.shape[0]
@@ -1269,7 +1271,7 @@ class PCMNode(GPCMNode):
 
 
 # ---------------------------------------------------------------------------
-# Stub for user-defined custom nodes
+# Base class for user-defined nodes
 # ---------------------------------------------------------------------------
 
 class CustomNode(NodeModel):

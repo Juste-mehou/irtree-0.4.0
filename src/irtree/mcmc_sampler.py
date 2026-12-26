@@ -14,7 +14,8 @@ have no use outside of it.
 ONE ITERATION
 =============
 Every node is either augmented (probit: Rasch/1PL, 2PL, 3PL, GRM, mixed GRM;
-a latent Z is drawn) or not (logit 2PL/3PL, GPCM/PCM; no Z, updated by MH
+a latent Z is drawn) or not (logit, GPCM/PCM and custom nodes, and the GRM
+nodes of _route_grm_discrimination; no Z, updated by MH
 against the node likelihood).  At an augmented node, on the cells where Z is
 drawn (its latent mask: every relevant cell, or the U = 0 ability cells at a
 3PL node),
@@ -77,7 +78,7 @@ handled in one place.
 8. a-correlation groups: componentwise exact Gibbs (truncated to a > 0) or
    MH on log a for logit groups; estimated group variances (Half-Normal sd
    prior by default under LKJ/fixed); slopes centred at the prior mean for
-   the rho update; then Sigma_a.
+   the rho update; then Sigma_a (with the truncation constant for two groups).
 9. Covariates: beta, kappa, gamma per group (gibbs_coef_pooled when every
    member is augmented, _mh_coefficient otherwise); interweaving (ASIS)
    steps for kappa/b and beta/theta; missing X, Q, W per unit (Gibbs, or
@@ -453,7 +454,7 @@ def _effective_priors(priors: Priors, constraints, R: int) -> Priors:
     (the package default, FixedCorrelation(rho=0), would keep the block at 0
     with no chain column and no warning).  Under an LKJ (or fixed)
     a.correlation, each correlated a-group whose prior is the package default
-    gets an estimated variance (Half-Normal(0, 0.5) on its sd); see run_mcmc.
+    gets an estimated variance (Half-Normal(0, 0.5) on its sd); see run_chain.
     Returns ``priors`` itself when nothing changes, otherwise an adjusted deep
     copy.  Shared with fit.to_logit(), which rebuilds the chain layout and
     must see the same columns.
@@ -674,8 +675,8 @@ def _build_chain_layout(
             names.append(f"b.variance_{_node_label(b_groups[g])}")
             offsets[f"b_var_{g}"] = (start, start + 1)
 
-    # --- a.variance: one column per a-group whose (bounded) discrimination
-    # prior carries a forced hierarchical variance (MH-estimated, not Gibbs) ---
+    # --- a.variance: one column per a-group whose discrimination variance is
+    # estimated (by MH): correlated groups by default, others when forced ---
     for g, rep_r in enumerate(a_reps):
         if rep_r is None:
             continue
@@ -1111,10 +1112,11 @@ def _init_params(
             b_variance.append(1.0)
 
     # --- a.variance: hierarchical discrimination variance (MH-updated) ---
-    # Only populated when the user has forced an estimated variance onto the
-    # (bounded) discrimination prior.  A float variance leaves this at the
-    # fixed value and the MH block never runs.  See priors._check_variance_
-    # conjugacy: the truncation constant makes this non-conjugate, so unlike
+    # Estimated for correlated groups under the default prior (see
+    # _effective_priors) and when the user forces an estimated variance onto
+    # the discrimination prior.  A float variance stays at its fixed value and
+    # the MH block never runs.  The truncation constant makes the update
+    # non-conjugate (priors._check_variance_conjugacy), so unlike
     # b/beta/kappa/gamma it cannot use gibbs_variance_invgamma.
     a_variance = []
     a_variance_estimated = []
@@ -1143,7 +1145,8 @@ def _init_params(
 
     # --- Covariate coefficients ---
     # Keyed to match the parameter each explains: beta per latent-dimension
-    # group (like theta), kappa per b-sharing group (like b), gamma per node.
+    # group (like theta), kappa per b-sharing group (like b), gamma per
+    # person-by-item group (one node unless gamma_shared).
     # Each vector's width is the group's SELECTED covariate count, not the
     # full matrix width. Initialized to zero (the prior's highest-density
     # region for centered covariates — no warm start for regression coefs).
@@ -1155,7 +1158,7 @@ def _init_params(
         beta, kappa, gamma = [], [], []
 
     # --- Covariate coefficient variance hyperparameters ---
-    # Start at 1.0 (prior mode for InvGamma(1,1)); fixed-variance cases
+    # Start at 1.0; fixed-variance cases
     # hold the constant (never updated). Keyed the same way as the coefs
     # (beta per latent dim, kappa per b-group, gamma per gamma-group).
     beta_variance  = [1.0 for _ in beta]
@@ -1766,7 +1769,7 @@ def _classify_nodes(node_models: list[NodeModel]) -> list[_NodeDispatch]:
     Note on has_discrimination: this flag is set False when has_guessing is
     True, even though 3PL nodes do have discrimination.  This prevents the
     2PL a-update path from firing for 3PL nodes; the 3PL branch handles a
-    via its own _mh_discrimination call under has_guessing=True dispatch.
+    itself (exact Gibbs under a bounded prior, else _mh_discrimination).
 
     Note on is_mixed: True only for GRMNode/GPCMNode instances whose
     pseudo_item_outcomes array contains both 2-outcome items (binary) and
@@ -2078,8 +2081,7 @@ def run_chain(
     # covariate name or an inconsistent shared-dimension declaration fails
     # immediately rather than deep inside sampling.
     # Enforce the documented sharing / correlation rules (Constraints
-    # conditions 1-11 and theta_corr blocks).  validate() existed but was
-    # never called, so violations went unchecked.
+    # conditions 1-11 and theta_corr blocks).
     if constraints is not None and spec is not None:
         constraints.validate(spec, node_models)
     # One link per latent dimension (probit and logit units differ by ~1.7).
@@ -2124,7 +2126,7 @@ def run_chain(
     dispatch       = _classify_nodes(node_models)
     dim_to_nodes = spec.dim_to_nodes if spec is not None else [[r] for r in range(R)]
     D              = len(dim_to_nodes)
-    # node_to_latent_dim[r] = the latent dim index for node r
+    # node_to_dim[r] = the latent dim index for node r
     if spec is not None and spec.node_to_latent is not None:
         node_to_dim = list(spec.node_to_latent)   # 0-based
     else:
@@ -2400,9 +2402,7 @@ def run_chain(
         sigma2_alpha.append(al)
         sigma2_beta_prior.append(bt if bt is not None else 0.0)
         halfnormal_scale.append(al if typ == "halfnormal" else 1.0)
-        # A fixed theta variance must be the value used: sigma2 was left at
-        # its starting value 1.0, so NormalPrior(variance=v) on theta acted
-        # as variance 1 for every v.
+        # A fixed theta variance replaces the starting value 1.0.
         if typ == "fixed":
             params["sigma2"][d] = float(al)
             if "log_sigma" in params and params["log_sigma"] is not None:
@@ -2436,7 +2436,7 @@ def run_chain(
     b_node_in_b_corr  = [_b_corr_node_map[r] is not None for r in range(R)]
     # b_node_in_shared[r] = True if node r's b-group has >1 member node.
     # Such groups are drawn ONCE after the node loop from POOLED sufficient
-    # statistics across all member nodes (see _gibbs_b_shared_pooled below).
+    # statistics across all member nodes (see the pooled b draw below).
     # Drawing inside the loop would run one draw per member node, each
     # conditioning on only that node's cells, with the last overwriting the
     # rest -- not a full conditional of the joint target.
@@ -2612,8 +2612,8 @@ def run_chain(
         _theta_iw_block_params = [corr_spec.resolved_params(len(b_)) for b_ in _th_blocks]
         # Warn when per-dim sigma2 InvGammaPrior is silently overridden.
         # InverseWishartPrior subsumes all per-dimension variances into a
-        # single Σ draw; the InvGammaPrior on theta.variance is never
-        # called.  sigma2 is read from diag(Σ) instead.
+        # single Σ draw; the InvGammaPrior on the theta variance is never
+        # used.  sigma2 is read from diag(Σ) instead.
         if any(t == "invgamma" for t in sigma2_prior_type):
             warnings.warn(
                 "InverseWishartPrior on theta.correlation subsumes per-dimension "
@@ -2885,7 +2885,8 @@ def run_chain(
 
             so N_i = sum a_i^2 and S_i = sum a_i (a_i (theta + offset) - Z),
             and b | rest ~ N(S / (1/tau2 + N), 1 / (1/tau2 + N)) under a
-            N(0, tau2) prior.  Non-augmented members contribute nothing.
+            N(0, tau2) prior; under N(mu, tau2) the caller adds mu / tau2 to
+            S.  Non-augmented members contribute nothing.
             """
             N_ = np.zeros(I)
             S_ = np.zeros(I)
@@ -2940,18 +2941,10 @@ def run_chain(
             if _offset is not None and a_r is not None:
                 _offset_a = a_r[np.newaxis, :] * _offset
 
-            # Z_resid: Z with the covariate offset subtracted.
-            # gibbs_theta and gibbs_b expect:
-            #   Z_pi ≈ theta_p - b_i + noise  (Rasch model)
-            # When covariates are present:
-            #   Z_pi ≈ theta_p - b_i + X_p@beta + Q_i@kappa + W_{pi}@gamma + noise
-            # So gibbs_theta / gibbs_b must receive Z - offset, not Z itself.
-            # This is computed lazily after sample_Z (so Z[r] is already drawn
-            # with the current offset), and used only for the sufficient-statistic
-            # updates. sample_Z and recompute_node always receive _offset directly.
-            # Note: _z_resid is only used for gibbs_b and gibbs_theta (post-node).
-            # It is NOT used for sample_Z — sample_Z draws from the correct
-            # truncated Normal because it has already received the offset.
+            # gibbs_b expects Z_pi = a_i (theta_p - b_i) + noise, so it receives
+            # Z - _offset_a, computed after sample_Z (Z[r] is then drawn with
+            # the current offset).  sample_Z and recompute_node receive the raw
+            # _offset.  theta is drawn after the node loop, from the latent view.
 
             # ----------------------------------------------------------
             # 3PL: Béguin-Glas two-layer augmentation (exact order from v3)
@@ -2978,7 +2971,7 @@ def run_chain(
                 )
 
                 # Update b on ability cells only
-                # Use Z_resid = Z[r] - _offset so theta and b see residualized Z.
+                # b sees Z without the (a-scaled) covariate offset.
                 _Z_for_b = Z[r] if _offset is None else Z[r] - _offset_a
                 if not (b_node_in_b_corr[r] or b_node_in_shared[r]):
                     params["b"][g_b] = _gibbs.gibbs_b(
@@ -3039,9 +3032,8 @@ def run_chain(
                 # sigma2 update stays in the unified per-dim block below
                 # (theta is updated there for this dim)
 
-                # Cache uses the *restricted* likelihood for consistency
-                # [moved to storage-time refresh] cache for augmentable
-                # nodes is recomputed once per stored sample.
+                # The likelihood cache of augmentable nodes is recomputed once
+                # per stored sample, not here.
             # ----------------------------------------------------------
             # Augmentable: Rasch / 1PL / 2PL / GRM Gibbs
             # ----------------------------------------------------------
@@ -3084,8 +3076,7 @@ def run_chain(
                     _Z_bin_resid = Z_bin if _off_bin is None else Z_bin - _off_bin
                     _bbin_spec  = priors.resolve("b.binary", r)
                     # Resolve BEFORE casting: a hierarchical variance is a
-                    # PriorSpec, and float() on it raised on the first
-                    # iteration of every mixed GRM node with default priors.
+                    # PriorSpec, not a number.
                     _bbin_raw   = getattr(_bbin_spec, "variance", tau2_r)
                     _bbin_tau2  = (float(tau2_r) if isinstance(_bbin_raw, PriorSpec)
                                    else float(_bbin_raw))
@@ -3152,8 +3143,8 @@ def run_chain(
                         tau2=_bp_tau2,
                     )
 
-                # [moved to storage-time refresh] cache for augmentable
-                # nodes is recomputed once per stored sample.
+                # The likelihood cache of augmentable nodes is recomputed once
+                # per stored sample, not here.
 
                 # --------------------------------------------------
                 # Homogeneous polytomous GRM
@@ -3283,12 +3274,11 @@ def run_chain(
                                 adapt_states[key_a] = adapt_step(
                                     adapt_states[key_a], float(np.mean(accepted)), t)
 
-                # Likelihood cache uses current theta (not yet updated for this iter)
-                # [moved to storage-time refresh] cache for augmentable
-                # nodes is recomputed once per stored sample.
+                # The likelihood cache of augmentable nodes is recomputed once
+                # per stored sample, not here.
 
             # ----------------------------------------------------------
-            # Pure MH block: logit / GPCM nodes
+            # Pure MH block: non-augmentable nodes (logit, GPCM, custom)
             # ----------------------------------------------------------
             else:
                 # theta and b of non-augmented nodes are updated after the
@@ -3298,11 +3288,9 @@ def run_chain(
 
                 # ----------------------------------------------------------
                 # Discrimination a and guessing c for this non-augmentable
-                # node (logit 2PL/3PL/GPCM-with-a).  Metropolis-within-Gibbs:
-                # theta,b were just updated above with a,c fixed; now update a
-                # (then c) against the node likelihood with theta,b fixed.
-                # These are the ONLY places a_i / c_i move for a logit node —
-                # the augmented-Z paths never touch a logit node.
+                # node: a, then c, against the node likelihood with theta and b
+                # fixed at their current values.  A shared or correlated a
+                # is updated after the node loop instead.
                 # ----------------------------------------------------------
                 nm_r = node_models[r]
                 # dispatch.has_discrimination is False for every guessing node
@@ -3771,7 +3759,7 @@ def run_chain(
                     old_thresholds=new_t, mu_0=mu_t, tau2=var_t))
             _refresh_logit_cache(lm)
 
-        # === Shared GRM thresholds (items 14, 17) ==========================
+        # === Shared GRM thresholds =========================================
         # One Cowles step per shared group: the target sums every member's
         # MARGINAL log-likelihood (GRM with Z integrated out, GPCM directly)
         # under the ordered N(mu0, tau2) prior; then each GRM member's Z is
@@ -4478,9 +4466,8 @@ def run_chain(
         # target removes every OTHER term:  E_r = Z_r - a_r (core_r + rest).
         #
         # Only augmented (probit) nodes enter.  Logit and GPCM nodes have no
-        # latent response; their contribution is added by MH (items 3 and 4).
-        # A coefficient group with no augmented member is left at its current
-        # value here.
+        # latent response; a coefficient group or a missing value that involves
+        # one is updated by MH below, with that node's likelihood in the target.
         #
         # Every block reads the CURRENT X/Q/W working copies (full
         # imputation), and the blocks run in sequence, each conditioning on
@@ -4906,7 +4893,7 @@ def run_chain(
                     s, e = offsets[key]
                     row[s] = params["b.variance"][g]       # indexed by group
 
-            # a.variance: one value per a-group with a forced hierarchical variance
+            # a.variance: one value per a-group whose variance is estimated
             for g in range(len(a_groups)):
                 key = f"a_var_{g}"
                 if key in offsets:
@@ -4971,7 +4958,7 @@ def run_chain(
                             row[s + k] = float(R_a_stored[i, j])
                             k += 1
 
-            # beta, kappa: per-GROUP; gamma: per-node covariate coefficients
+            # beta, kappa, gamma: one coefficient vector per covariate group
             if cov_index is not None:
                 for g in range(len(cov_index.x_groups)):
                     if f"beta_{g}" in offsets:

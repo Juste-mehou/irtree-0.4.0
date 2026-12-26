@@ -318,7 +318,7 @@ def mcse(chains) -> tuple[float, float]:
     The MCSE/SD ratio is scale-free and directly answers: "what fraction
     of the posterior standard deviation is attributable to Monte Carlo
     noise?"  Values > 0.10 indicate that ≥ 10% of the reported SD is
-    noise, which is the warning threshold (§10.4).
+    noise, which is the warning threshold.
 
     Parameters
     ----------
@@ -920,10 +920,10 @@ class DiagnosticReport:
     accept_rates:    dict[str, float] = field(default_factory=dict)
     hw_passed:       dict[str, bool]  = field(default_factory=dict)
     hw_n_discarded:  dict[str, int | None] = field(default_factory=dict)
-    # --- three-way Geweke stationarity (design changes #2, #3) ---
+    # --- three-way Geweke stationarity ---
     geweke_status:   dict[str, str]   = field(default_factory=dict)
     geweke_burnin:   dict[str, float | None] = field(default_factory=dict)
-    # --- status distribution instead of a collapsed verdict (design change #1) ---
+    # --- status distribution instead of a collapsed verdict ---
     n_pass:          int = 0
     n_warn:          int = 0
     n_fail:          int = 0
@@ -1334,7 +1334,7 @@ def convergence_report(
 
     flagged = [n for n in names if status_d.get(n, "PASS") != "PASS"]
 
-    # --- Counts, not a collapsed verdict (design change #1). ---
+    # --- Counts, not a collapsed verdict. ---
     # The old rule made the WHOLE run FAIL if ANY single parameter failed. With
     # hundreds/thousands of parameters tested at a per-parameter alpha, a few
     # flags are EXPECTED by chance even under perfect convergence, so an
@@ -1435,7 +1435,7 @@ def console_summary(report: DiagnosticReport) -> None:
           f"({C} chain{'s' if C > 1 else ''} × {n_iter} iterations, "
           f"{total_draws} posterior draws)")
 
-    # --- Status distribution, not a single verdict (design change #1). ---
+    # --- Status distribution, not a single verdict. ---
     n_tot = report.n_pass + report.n_warn + report.n_fail
     print(f"   parameters: {report.n_pass} PASS · {report.n_warn} WARN · "
           f"{report.n_fail} FAIL   (of {n_tot})")

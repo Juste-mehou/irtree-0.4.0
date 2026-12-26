@@ -611,8 +611,10 @@ def load_data(
     center : bool or dict
         Subtract the mean of each covariate after alignment.  Not needed for
         unbiased effects while the location means are estimated (the default);
-        it makes a location mean refer to the average covariate value, and is
-        needed when a location mean is fixed.
+        it makes a location mean refer to the average covariate value.  When
+        a location mean is fixed, the node needs an intercept (see
+        ``drop_intercept``); without one, uncentered covariates also bias
+        their coefficients.
         ``True`` centers every non-constant column of X, Q and W; a dict such
         as ``{"X": True, "Q": ["load"], "W": False}`` chooses per grain (a list
         names the columns).  Default False (covariates used as given).

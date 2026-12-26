@@ -9,15 +9,15 @@ This module tunes every Metropolis-Hastings block in the sampler: probit
 discriminations with a LogNormal prior, every parameter of logit/GPCM nodes
 (theta person-wise, b item-wise, a, c), Cowles threshold steps, covariate
 coefficients and missing covariates used by logit nodes, estimated a
-variances, HalfNormal sigma2, and LKJ correlations.  Each block's target
+variances, the variances of correlated traits and location groups, HalfNormal
+sigma2, and correlations under an LKJ or bounded scalar prior.  Each block's target
 acceptance depends on how many parameters it proposes jointly
 (``target_accept``: 0.441 for one, falling to 0.234 for six or more); the
 vectorized per-person and per-item blocks adapt one shared step on the mean
 acceptance across their units.
 
-A pure-Gibbs chain (binary probit nodes with conjugate priors; GRM nodes add a
-Cowles MH step) has no MH block, so
-this module is not called; such chains still discard a burn-in of n_warmup
+A pure-Gibbs chain (binary probit nodes with conjugate priors and no estimated
+correlation) has no MH block, so this module is not called; such chains still discard a burn-in of n_warmup
 iterations (at least 2*M*W in evidence mode; see mcmc_sampler.run_chain).
 
 FIRST PRINCIPLES: WHY ROBBINS-MONRO ON log(ℓ)?
@@ -73,13 +73,15 @@ Default: α = 0.6, C = 1.0, t₀ = 10.
 ``make_schedule`` validates these conditions and raises ValueError if
 the caller provides parameters outside the valid range.
 
-FREEZE AFTER n_warmup
-======================
-After n_warmup adaptation steps the schedule is frozen: log(ℓ) is fixed
+FREEZE
+======
+In evidence mode (the sampler's default) a block freezes once its acceptance
+rate has stayed near its target for M consecutive windows of W iterations, or at
+the cap n_warmup (see adapt_step).  In fixed mode, after n_warmup adaptation steps the schedule is frozen: log(ℓ) is fixed
 at its final adapted value and the Robbins-Monro update is no longer applied.
 All iterations after warmup are drawn with the fixed, tuned step size.
 
-In the sampler loop (mcmc_sampler.py):
+In fixed mode the sampler loop (mcmc_sampler.py) runs:
 
     if t < n_warmup:
         adapt[r] = mcmc_adapt.adapt_step(adapt[r], accept, t)

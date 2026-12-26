@@ -8,7 +8,8 @@ latent decisions (nodes), each governed by its own trait. This package fits such
 models with an Albert-Chib data-augmented Gibbs sampler (probit nodes, with the
 Beguin-Glas augmentation for 3PL guessing) and Metropolis-Hastings steps where
 no closed-form conditional exists: every parameter of logit/GPCM nodes, probit
-discriminations under a LogNormal prior, the Cowles step for GRM thresholds,
+discriminations under a LogNormal prior, GRM thresholds (Cowles step) and
+GRM discriminations,
 non-conjugate variances and LKJ correlations.
 
 Quick start

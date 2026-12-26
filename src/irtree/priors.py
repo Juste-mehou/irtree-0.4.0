@@ -50,7 +50,9 @@ DEFAULTS
             along a_i -> c a_i, theta -> theta / c).  These automatic entries
             are listed in summary() and removed by a type-level
             set("theta", ...).
-    b, beta, kappa, gamma   Normal(0, InvGamma(1, 1))
+    b       Normal(mu, InvGamma(1, 1)) with mu ~ Normal(0, 5): one estimated
+            mean per location group (two at a mixed node)
+    beta, kappa, gamma      Normal(0, InvGamma(1, 1))
     X/Q/W_missing           Normal(0, 1) (centred, standardised covariates)
     a       TruncNormal(1, 0.5) on (0, ∞); inside an a_corr group under an
             LKJ or fixed a.correlation, run_chain estimates each group's
@@ -70,9 +72,8 @@ All prior classes accept optional lower / upper keyword arguments
 
     NormalPrior(mean=0, variance=0.3, lower=-1, upper=1)
 
-For parameters drawn by Gibbs (theta, b, beta, kappa, gamma at probit
-nodes) a UserWarning is emitted at set() time because bounds switch the
-draw to a truncated Normal.  Wherever a parameter is updated by MH (logit,
+Location parameters (theta, b, beta, kappa, gamma) refuse bounds: their Gibbs
+draws are unbounded.  Wherever another parameter is updated by MH (logit,
 GPCM and custom nodes; "a" with LogNormalPrior; "c" at logit nodes;
 correlations under LKJ or scalar priors) bounds enter as a -inf
 log-density.  For "a" with TruncNormalPrior the bounds are structural: the
@@ -388,8 +389,9 @@ class HalfNormalPrior(PriorSpec):
     Normal-InvGamma conjugacy, forcing an MH update for that variance
     component instead of the default exact Gibbs draw.
 
-    When used as the variance slot of NormalPrior (or LogNormalPrior), a
-    UserWarning is emitted at priors.set() time explaining the MH cost.
+    Accepted in the variance slot of the theta prior only; the other location
+    parameters need an InvGammaPrior there.  A UserWarning is emitted at
+    priors.set() time explaining the MH cost.
 
     Parameters
     ----------
@@ -435,17 +437,19 @@ class TruncNormalPrior(PriorSpec):
     data.  Specifying this prior unlocks exact Gibbs sampling for *a* — both
     uncorrelated (scalar per item) and cross-node correlated (truncated MVN).
 
-    Can also be used for ``"theta"`` or ``"b"`` as an alternative to
-    :class:`NormalPrior` with explicit bounds; the behaviour is identical.
+    Location parameters (``"theta"``, ``"b"``, ``"beta"``, ``"kappa"``,
+    ``"gamma"``) do not accept bounds, so this prior is for ``"a"`` and for the
+    correlation of a two-member block.
 
     Parameters
     ----------
     mean : float
-        Prior mean μ₀.  Default 1.0 for discrimination (near the centre of
-        the positive half-line); 0.0 for all other parameters.
+        Prior mean μ₀.  Default 0.0; the package default prior for
+        discriminations uses 1.0.
     variance : float or PriorSpec
-        Prior variance τ².  May hold any PriorSpec on (0, ∞) for hierarchical
-        estimation (InvGamma full conditional, same as for NormalPrior).
+        Prior variance τ² before truncation.  A PriorSpec on (0, ∞) estimates
+        it, by MH: the truncation constant depends on τ², so there is no
+        conjugate draw, and ``priors.set`` asks for ``force=True``.
     lower : float or None
         Lower truncation bound.  ``None`` means unbounded below.
         Recommended: ``lower=0`` for discrimination parameters.
@@ -459,10 +463,10 @@ class TruncNormalPrior(PriorSpec):
         # Discrimination with positivity constraint (unlocks Gibbs for a):
         priors.set("a", TruncNormalPrior(mean=1.0, variance=0.5, lower=0))
 
-        # With an estimated variance (InvGamma Gibbs):
+        # With an estimated variance (MH, so force=True):
         priors.set("a", TruncNormalPrior(mean=1.0,
                                          variance=InvGammaPrior(2, 1),
-                                         lower=0))
+                                         lower=0), force=True)
     """
     mean:     float = 0.0
     variance: float | PriorSpec = 1.0
@@ -497,7 +501,10 @@ class InverseWishartPrior(PriorSpec):
     parameter vectors.  When used for correlation priors
     (``"theta.correlation"``, ``"b.correlation"``, ``"a.correlation"``),
     enables an **exact Gibbs draw** for the full covariance matrix — no
-    Metropolis–Hastings, no step-size tuning.
+    step-size tuning.  The exception is ``"a.correlation"``: discriminations are
+    truncated to positive values, so for two groups the draw is a proposal
+    accepted with the ratio of the truncation constants, and for three or more
+    the constant is left out (approximation, with a warning).
 
     The trade-off versus the LKJ + DRD separation strategy:
 
@@ -693,14 +700,14 @@ def _make_defaults() -> dict[str, PriorSpec]:
         "gamma": NormalPrior(mean=0.0, variance=InvGammaPrior()),   # person×item covariates
         # Missing covariate values — sampled as parameters each iteration.
         # All three use Normal(0,1) as the default (assumes centered,
-        # standardized covariates).  Users may override with InvGammaPrior()
-        # (Gibbs) or HalfNormalPrior() (MH) to estimate the missing-value variance.
+        # standardized covariates).  The mean and variance can be changed but
+        # are fixed: an estimated variance is refused at set() time.
         "X_missing": NormalPrior(mean=0.0, variance=1.0),
         "Q_missing": NormalPrior(mean=0.0, variance=1.0),
         "W_missing": NormalPrior(mean=0.0, variance=1.0),
     }
 
-# Gibbs parameters — bounds trigger truncated Normal and UserWarning
+# Location parameters with a Normal prior (used by the HalfNormal warning)
 _GIBBS_PARAMS = {"theta", "b", "beta", "kappa", "gamma"}
 
 
@@ -782,10 +789,9 @@ class Priors:
         ``"beta"``, ``"kappa"``, and ``"gamma"`` parameter keys respectively.
         Default priors ``NormalPrior(0, InvGammaPrior())`` are applied to all
         three; the variance is estimated hierarchically by default.  The
-        ``"X_missing"``, ``"Q_missing"``, ``"W_missing"`` priors (for missing covariate
-        values treated as
-        parameters) is set to ``NormalPrior(0, 1.0)`` by default and is
-        applied globally (not per-node).
+        ``"X_missing"``, ``"Q_missing"`` and ``"W_missing"`` priors, for missing
+        covariate values treated as parameters, are ``NormalPrior(0, 1.0)`` by
+        default and apply globally (not per node).
         """
         R = spec.n_nodes
         D = spec.n_latent_dims
@@ -894,15 +900,12 @@ class Priors:
             (or similar variance-slot distribution) is passed at top level; or
             if ``node`` is passed together with a ``.correlation`` key
             (correlation is a group-level prior with no node-level meaning).
-            
-        NotImplementedError
-            non-LKJ/FixedCorrelation priors for theta.correlation when R > 2.
         ValueError
             node out of range; parameter does not exist at that node.
         NotImplementedError
             Bounds on a location prior; an estimated variance the sampler
-            has no update for (see ``_check_sampler_support``).
-            Non-LKJ prior on theta.correlation without (-1, 1) bounds (R=2).
+            has no update for (see ``_check_sampler_support``); a bounded
+            scalar correlation prior for more than two dimensions.
         """
         # Universal precondition: whatever the parameter, the value must be a
         # PriorSpec. This is param-independent — "is this even a prior?" is not

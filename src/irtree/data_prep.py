@@ -252,7 +252,7 @@ def _process_covariate(
         except (ValueError, TypeError):
             pass
     is_missing_cell = is_nan | is_sentinel            # [..., K] per-feature mask
-    feature_observed_out = ~is_missing_cell           # [..., K] — NEW
+    feature_observed_out = ~is_missing_cell           # [..., K]
     observed_out = ~np.any(is_missing_cell, axis=-1)  # [...] row-level mask
     all_missing_col = np.all(is_missing_cell.reshape(-1, K), axis=0)
     if np.any(all_missing_col):
