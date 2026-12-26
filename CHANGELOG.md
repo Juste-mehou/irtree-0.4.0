@@ -7,6 +7,9 @@ All notable changes to `irtree` are documented here. The format follows
 ## [Unreleased]
 
 ### Added
+- `docs/user_guide.md`: how to specify, fit and read a model, step by step,
+  with the restrictions, prior names, defaults and `fit()` options in tables.
+  `tests/test_user_guide.py` runs every example on the page.
 - `irtree.questionnaire`: the specification questionnaire as code, the shared
   core of every interface. `Form` holds the answers and derives which
   questions are asked (in the documented order), their options and defaults,
@@ -113,6 +116,9 @@ All notable changes to `irtree` are documented here. The format follows
   (run-local routing; the caller's node objects are not changed).
 
 ### Fixed
+- Docstrings and comments that described earlier behaviour (bounds on location
+  priors, estimated variances of missing covariates, zero location means,
+  `Constraints(beta_shared=...)`, update order in the sampler). No code change.
 - **Correlated discriminations, two groups: truncation constant included.**
   The discriminations of an a-correlation group follow a joint normal
   truncated to positive values, so the likelihood of its covariance carries

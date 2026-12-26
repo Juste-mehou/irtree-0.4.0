@@ -1021,7 +1021,8 @@ prints the same names under TABLE 2.
 
 ## 9.8 progress.py — Progress Reporting
 
-On by default (`progress=True`): one self-updating stderr line per chain
+On by default (`progress=True`): with one chain, a self-updating stderr line
+(parallel chains report only when each finishes)
 with iteration, elapsed time, ETA, the data log-likelihood at the current
 state and the mean MH acceptance. It prints about ten times per run
 (`print_every` overrides), uses a carriage return on a terminal and plain
@@ -1035,10 +1036,10 @@ a modelling choice independent of the tree: the same tree can be fitted with
 or without longitudinal item invariance.
 
 ```python
-from irtree import Constraints, share_nodes
+from irtree import Constraints
 
 c = Constraints(
-    b_shared=[share_nodes(1, 3), share_nodes(2, 4)],   # or [[1, 3], [2, 4]]
+    b_shared=[[1, 3], [2, 4]],
     a_shared=[[1, 2]],
     c_shared=[[2, 3]],          # probit 3PL nodes only
     gamma_shared=[[1, 2]],      # opt-in pooling of person×item effects
@@ -1048,7 +1049,8 @@ c = Constraints(
 )
 ```
 
-`share_nodes(*nodes)` is sugar for a list. `irtree_fit` calls
+`share_nodes([1, 3], [2, 4])` returns a `Constraints` object with only that
+`b_shared`. `irtree_fit` calls
 `constraints.validate(spec, node_models)`.
 
 **Sampler-facing interface.** For each parameter type the object derives
@@ -1175,6 +1177,7 @@ b_{group}_{i}            binary b; b_{group}_{i}_thresh_{k} (GRM/GPCM); b_{group
 a_{group}_{i}            groups with free slopes
 c_{group}_{i}            3PL groups
 sigma2_{dim}
+b.mean_{group}           b-groups with an estimated mean (b.mean.binary_, b.mean.poly_ at a mixed node)
 b.variance_{group}       b-groups with an estimated variance
 a.variance_{group}       a-groups with an estimated variance
 rho_{d1}_{d2}            within each θ correlation block (LKJ / bounded prior); or
@@ -1363,7 +1366,7 @@ difficulty with a large H-W half-width (caught by MCSE/SD).
 | `summary_to_dataframe(summaries)` | pandas table |
 | `credible_interval(results, level=0.95, method="hdi")` | HDI or equal-tailed intervals |
 | `waic(results, data, node_models, spec=None, constraints=None)` | WAIC |
-| `loo_cv(results, data, node_models, spec=None, constraints=None)` | PSIS-LOO with k̂ diagnostics |
+| `loo_cv(results, data, node_models, spec=None, constraints=None)` | importance-sampling LOO with the Pareto k̂ diagnostic (weights not smoothed) |
 | `compare_waic`, `compare_loo` | Differences with standard errors |
 | `logit_scale_factors(param_names, data, spec, node_models, priors, constraints)` | Per-column logistic-equivalent factors (§2.3) |
 

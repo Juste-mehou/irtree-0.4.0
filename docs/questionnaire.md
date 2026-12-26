@@ -603,7 +603,7 @@ sharing b; γ pooling is opt-in (Q4.4). Correlation is Section 3.
   node to the MH path
 - **Default:** none
 - **Asked when:** Q4.0 = yes
-- **Maps to:** `Constraints(b_shared=[...])` (`share_nodes(1, 3)` is the same as `[1, 3]`)
+- **Maps to:** `Constraints(b_shared=[...])` (`share_nodes([1, 3])` builds the same object)
 
 ### Q4.2: Share slopes a?
 

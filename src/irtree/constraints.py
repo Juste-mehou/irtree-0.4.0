@@ -22,7 +22,7 @@ A correlation group lets the difficulty (b) or discrimination (a) of item i
 vary independently across nodes, but draws those values *jointly* from a
 multivariate Normal:
 
-    b_i = (b_{i,g1}, ..., b_{i,gG})  ~  N_G(0, Σ_b)
+    b_i = (b_{i,g1}, ..., b_{i,gG})  ~  N_G(μ_b, Σ_b)
 
 Each sub-list is one correlation group specified as a list of 1-based node
 indices, one representative from each b-sharing group:

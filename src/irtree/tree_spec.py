@@ -503,10 +503,8 @@ class IRTreeSpec:
         own dimension), the result is ``[[0], [1], ..., [R-1]]``.
 
         This is the **canonical source** for the dimension-to-nodes
-        mapping.  ``mcmc_sampler.py`` reads this property to build the
-        pooled theta Gibbs update across nodes that share a latent
-        dimension; ``diagnostics.py`` uses it to group chain columns by
-        latent dimension in the posterior summary.
+        mapping.  The sampler, the default priors, the covariate groups and
+        the WAIC / LOO computation all read it.
 
         Examples
         --------

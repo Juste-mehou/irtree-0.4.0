@@ -1,0 +1,589 @@
+# irtree user guide
+
+How to specify, fit and read an IRTree model with irtree 0.4. The sections
+follow the order in which a model is built, which is also the order of Section 5
+of the paper. For derivations see [full_conditionals.md](full_conditionals.md);
+for the internal design see [architecture.md](architecture.md).
+
+Every Python block on this page is run by `tests/test_user_guide.py`, in order,
+so the examples work with the version of the package they come with.
+
+1. [Install and overview](#1-install-and-overview)
+2. [The tree](#2-the-tree)
+3. [The data](#3-the-data)
+4. [Node models](#4-node-models)
+5. [Sharing and correlation](#5-sharing-and-correlation)
+6. [Priors](#6-priors)
+7. [Running the sampler](#7-running-the-sampler)
+8. [Reading the results](#8-reading-the-results)
+9. [The same steps as functions](#9-the-same-steps-as-functions)
+10. [Current limits](#10-current-limits)
+
+---
+
+## 1. Install and overview
+
+```bash
+git clone https://github.com/Juste-mehou/irtree-0.4.0.git
+cd irtree-0.4.0
+pip install -e ".[full]"
+```
+
+The sampler needs only NumPy and SciPy. The `full` option adds pandas (data
+tables and result tables), matplotlib (plots and the HTML report) and patsy
+(formulas for covariates).
+
+A model is one `IRTree` object, built one step at a time:
+
+| Step | Method | Required |
+|---|---|---|
+| Tree | `.tree(spec)` | yes |
+| Data | `.data(responses, categories_start=..., ...)` | yes |
+| Node models | `.nodes([...])` | yes |
+| Sharing and correlation | `.share(...)`, `.correlate(...)` | no |
+| Priors | `.prior(parameter, prior, node=None)` | no |
+| Run | `.fit(...)` | |
+
+Each step is checked against the steps already given. `.build()` runs every
+check and returns the assembled pieces without sampling.
+
+The examples use a small simulated data set: 300 persons, 10 items, and three
+response categories (1 = rapid guess, 2 = incorrect, 3 = correct).
+
+```python
+import numpy as np
+import pandas as pd
+import irtree
+
+rng = np.random.default_rng(1)
+P, I = 300, 10
+female, escs = rng.integers(0, 2, P), rng.normal(size=P)
+words = rng.integers(20, 120, I).astype(float)
+disengagement = 0.3 * escs + rng.normal(size=P)
+ability = rng.normal(size=P)
+rapid = rng.normal(size=(P, I)) < disengagement[:, None] - 1.0
+correct = rng.normal(size=(P, I)) < ability[:, None] - 0.01 * (words - 60)
+Y = np.where(rapid, 1, np.where(correct, 3, 2))
+
+items = [f"item{i}" for i in range(1, I + 1)]
+responses = pd.DataFrame(Y, columns=items)            # wide: one row per person
+responses.insert(0, "id", np.arange(1, P + 1))
+persons = pd.DataFrame({"id": responses["id"], "female": female, "escs": escs})
+persons.loc[:9, "escs"] = np.nan                      # ten missing values
+item_table = pd.DataFrame({"item": items, "words": words})
+```
+
+A complete analysis:
+
+```python
+m = (irtree.IRTree()
+     .tree(irtree.disengagement_tree(binary=True))
+     .data(responses, person_id="id", item_id="item", categories_start=1,
+           person_covariates=persons, item_covariates=item_table,
+           center=True, scale=True)
+     .nodes([irtree.node("rasch", person_cov=["escs"]),
+             irtree.node("2pl", item_cov=["words"])]))
+fit = m.fit(chains=4, iters=4000, seed=2026)
+fit.summary_df()
+```
+
+---
+
+## 2. The tree
+
+A tree is an `IRTreeSpec`. Its mapping matrix has one row per response category
+and one column per node. An entry is the outcome at that node on the path to the
+category, and `np.nan` where the path does not reach the node.
+
+```python
+nan = np.nan
+M = np.array([[0,   0,   1, nan],     # strongly disagree
+              [0,   0,   0, nan],     # disagree
+              [1, nan, nan, nan],     # neither
+              [0,   1, nan,   0],     # agree
+              [0,   1, nan,   1]])    # strongly agree
+likert = irtree.IRTreeSpec(
+    mapping=M,
+    node_to_latent=(1, 2, 3, 3),      # nodes 3 and 4 share dimension 3
+    category_names=("SD", "D", "N", "A", "SA"),
+    node_names=("midpoint", "direction", "extreme_neg", "extreme_pos"))
+print(likert.summary())
+```
+
+| Argument | Meaning |
+|---|---|
+| `mapping` | the mapping matrix, categories × nodes |
+| `node_to_latent` | the latent dimension of each node, numbered from 1. Without it, every node has its own dimension |
+| `category_names`, `node_names` | labels for output |
+| `values_start` | 1 if the outcomes in `mapping` are coded from 1 instead of 0 |
+
+Ready-made trees: `disengagement_tree(binary=True)` (3 categories),
+`disengagement_tree(binary=False)` (4 categories, partial credit at the ability
+node), `distractor_tree()` and `ers_tree()`.
+
+Nodes and dimensions are numbered from 1 everywhere in the interface.
+
+---
+
+## 3. The data
+
+`.data()` takes pandas data frames or paths to CSV files. Tables are joined by
+person and item identifiers, never by row order.
+
+### Responses
+
+- **Wide:** one row per person, one column per item. The column names are the
+  item identifiers. If the table has other columns, name the items with
+  `item_columns`.
+- **Long:** one row per person and item, with columns `person_id`, `item_id` and
+  `response_col`.
+
+The layout is detected; `responses_layout="wide"` or `"long"` sets it.
+
+### Covariates
+
+| Kind | Argument | Table |
+|---|---|---|
+| person | `person_covariates` | one row per person |
+| item | `item_covariates` | one row per item |
+| person-by-item | `cell_covariates` | one row per person and item (long) |
+
+Everything can also come in one long table. `roles` then says which columns are
+of which kind (`X` person, `Q` item, `W` person-by-item):
+
+```python
+long = responses.melt(id_vars="id", var_name="item", value_name="response")
+long = long.merge(persons, on="id").merge(item_table, on="item")
+long["position"] = rng.permuted(np.tile(np.arange(I), (P, 1)), axis=1).ravel()
+
+m_long = (irtree.IRTree(tree=irtree.disengagement_tree())
+          .data(long, person_id="id", item_id="item", response_col="response",
+                categories_start=1,
+                roles={"X": ["female", "escs"], "Q": ["words"], "W": ["position"]},
+                center=True, scale={"X": ["escs"], "Q": True, "W": True}))
+```
+
+### Arguments
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `categories_start` | none, required | 1 if the categories are coded 1 to K, 0 if coded 0 to K−1. There is no default because a wrong value can shift every response by one category without an error |
+| `missing_codes` | `(99,)` | codes for a missing response. Empty cells are always missing |
+| `covariate_missing_codes` | `(99,)` | the same for covariates |
+| `center`, `scale` | `False` | `True` for every column that is not constant, or a dictionary such as `{"X": ["escs"], "Q": True}` |
+| `formulas` | none | patsy formulas per kind, such as `{"X": "C(gender) + escs"}` |
+| `drop_intercept` | `True` | drops the intercept that patsy adds to each formula |
+| `verbose` | `True` | reports rows that match no response, and units with no covariate row |
+
+**Missing responses** do not enter the likelihood. This is appropriate when they
+are missing at random; otherwise, model them as a category of the tree.
+
+**Missing covariate values** are parameters, drawn at each iteration. Their
+default N(0, 1) prior suits standardized covariates, so use `center` and `scale`
+for covariates with missing values.
+
+**Intercepts.** No intercept column is needed: the estimated location mean of
+each location group is its intercept (Section 6). Centering is optional. It only
+changes the covariate values to which the location mean refers.
+
+---
+
+## 4. Node models
+
+`.nodes()` takes one model per node, in the order of the tree. `irtree.node()`
+builds it from a short name:
+
+| Short name | Class | Model of an item at the node | Link | Updates |
+|---|---|---|---|---|
+| `"rasch"`, `"1pl"` | `ProbitRaschNode` | Rasch | probit | exact |
+| `"2pl"` | `ProbitTwoPLNode` | two-parameter | probit | exact |
+| `"3pl"` | `ProbitThreePLNode` | three-parameter | probit | exact |
+| `"grm"` | `GRMNode` | graded response | probit | exact, after a Metropolis-Hastings update of the thresholds (and discriminations) |
+| `"logit-rasch"`, `"logit-1pl"` | `LogitRaschNode` | Rasch | logit | Metropolis-Hastings |
+| `"logit-2pl"` | `LogitTwoPLNode` | two-parameter | logit | Metropolis-Hastings |
+| `"logit-3pl"` | `LogitThreePLNode` | three-parameter | logit | Metropolis-Hastings |
+| `"logit-grm"` | `GRMNode(link="logit")` | graded response | logit | Metropolis-Hastings |
+| `"gpcm"` | `GPCMNode` | generalized partial credit | logit | Metropolis-Hastings |
+| `"pcm"` | `PCMNode` | partial credit | logit | Metropolis-Hastings |
+
+A short name without a link means probit, except `"gpcm"` and `"pcm"`, which are
+logit models. "Updates" refers to the traits, item parameters and coefficients
+under the default priors. A probit graded response node with discriminations is
+updated by Metropolis-Hastings as a whole when it is mixed, when its
+discriminations are shared or correlated across nodes, or when its thresholds
+are shared.
+
+### Options
+
+| Option | Nodes | Meaning |
+|---|---|---|
+| `person_cov`, `item_cov`, `pi_cov` | all | covariates that enter the node, by column name; `True` for every column of that kind |
+| `common_discrimination=True` | nodes with discriminations | one discrimination for all items of the node |
+| `n_outcomes` | graded response, partial credit | number of outcomes, the same for all items |
+| `pseudo_item_outcomes` | graded response, partial credit | number of outcomes of each item, in the order of the items (a mixed node) |
+| `discrimination` | `"grm"` (default `False`), `"gpcm"` (default `True`) | one discrimination per item |
+
+A mixed node, with six items of two outcomes and four of three:
+
+```python
+mixed = irtree.node("grm", pseudo_item_outcomes=[2]*6 + [3]*4, discrimination=True)
+```
+
+All polytomous items at one node must have the same number of outcomes.
+
+### Covariates at a node
+
+The data step makes covariates available. A covariate enters the model only at
+the nodes that name it, so nodes can use different covariates:
+
+```python
+m_long.nodes([irtree.node("rasch", person_cov=["female", "escs"], pi_cov=["position"]),
+              irtree.node("2pl", item_cov=["words"])])
+m_long.build();
+```
+
+- Nodes that share a latent dimension must name the same person covariates,
+  because they share one coefficient vector.
+- Nodes that share item locations must name the same item covariates.
+- All covariate terms are added to the linear predictor. A positive person
+  coefficient raises the trait. A positive item coefficient raises the
+  probability of outcome 1, so it lowers the location.
+
+### One link per dimension
+
+All the nodes of one latent dimension must use the same link, because the units
+of the two links differ by a factor of about 1.7. Mixing them raises an error.
+Different dimensions can use different links.
+
+### Your own node model
+
+Subclass `CustomNode` and write `log_prob`, the log-probability of each
+pseudo-item response as a persons × items array. All its parameters are then
+updated by Metropolis-Hastings. The example uses a complementary log-log link:
+
+```python
+class CLogLogNode(irtree.CustomNode):
+    n_outcomes = 2
+
+    def log_prob(self, y_star, theta_r, b_r, a_r=None, c_r=None, offset=None):
+        eta = theta_r[:, None] - b_r[None, :]
+        if offset is not None:                 # covariates of the node
+            eta = eta + offset
+        rate = np.exp(np.clip(eta, -30, 6))    # -log Pr(Y* = 0)
+        log_p1 = np.log(-np.expm1(-rate) + 1e-300)
+        return np.where(y_star == 1, log_p1, -rate)
+
+custom = irtree.IRTree(tree=irtree.disengagement_tree(),
+                       nodes=[CLogLogNode(), irtree.node("rasch")])
+custom.data(responses, person_id="id", categories_start=1)
+custom_fit = custom.fit(chains=1, iters=4000)
+```
+
+The likelihood must depend on the trait and the location only through their
+difference (issue #29). To run several chains, define the class in a module that
+can be imported, not in a notebook cell.
+
+---
+
+## 5. Sharing and correlation
+
+Each call names one group. Call again to add groups.
+
+| Call | Effect | Numbers refer to |
+|---|---|---|
+| `.share(b=[2, 3])` | each item keeps one location (or one set of thresholds) at these nodes | nodes |
+| `.share(a=[2, 3])` | one discrimination per item at these nodes | nodes |
+| `.share(c=[2, 3])` | one lower asymptote per item at these nodes | nodes |
+| `.share(gamma=[2, 3])` | one vector of person-by-item coefficients | nodes |
+| `.correlate(b=[2, 3])` | the locations of an item are correlated across these nodes | nodes |
+| `.correlate(a=[2, 3])` | the discriminations of an item are correlated across these nodes | nodes |
+| `.correlate(theta=[1, 3])` | only these traits are correlated | dimensions |
+
+Traits need no call: by default, all are correlated. `.correlate(theta=...)`
+limits the correlations to the sets you name. Nodes share a trait through
+`node_to_latent` in the tree.
+
+The extreme response style tree, with one discrimination per item at the two
+extremity nodes and correlated locations:
+
+```python
+likert4 = pd.DataFrame(rng.integers(1, 5, size=(P, I)), columns=items)
+likert4.insert(0, "id", np.arange(1, P + 1))
+ers = (irtree.IRTree(tree=irtree.ers_tree())
+       .data(likert4, person_id="id", categories_start=1)
+       .nodes([irtree.node("2pl"), irtree.node("2pl"), irtree.node("2pl")])
+       .share(a=[2, 3])
+       .correlate(b=[2, 3]))
+ers.build()["constraints"].summary()
+```
+
+### Restrictions
+
+| Group | Requirement at every node of the group |
+|---|---|
+| `share(b=...)` | the same number of outcomes; at mixed nodes, the same `pseudo_item_outcomes` |
+| `share(a=...)` | one discrimination per item (not Rasch, not a common discrimination) |
+| `share(c=...)` | probit three-parameter items |
+| `share(gamma=...)` | the same person-by-item covariates |
+| `correlate(b=...)` | items with two outcomes; no two nodes that share locations |
+| `correlate(a=...)` | one discrimination per item; no two nodes that share discriminations |
+
+Two checks are left to you for now. Locations or discriminations shared by a
+probit and a logit node (issue #16), or by a graded response and a partial credit
+node (issue #15), are accepted, but the shared value has no clear meaning.
+
+---
+
+## 6. Priors
+
+Every parameter has a default prior, so this step is optional. `.prior()` changes
+one, for all nodes or for one node:
+
+```python
+m.prior("a", irtree.TruncNormalPrior(1, 0.25, lower=0), node=2)
+m.prior("theta.correlation", irtree.LKJPrior(eta=2.0))
+m.build()["priors"].summary()          # every prior in force, and its level
+```
+
+### Parameter names and defaults
+
+| Name | Parameter | Default |
+|---|---|---|
+| `"theta"` | traits | N(0, σ²), σ² ~ inverse-gamma(1, 1); σ² = 1 on a dimension whose nodes all have discriminations |
+| `"b"` | locations, thresholds, steps | N(μ, τ²), μ ~ N(0, 5), τ² ~ inverse-gamma(1, 1), one μ and one τ² per location group |
+| `"b.binary"`, `"b.poly"` | the same, for the binary and the polytomous items of a mixed node | as `"b"` |
+| `"a"` | discriminations | N(1, 0.5) truncated to a > 0 |
+| `"c"` | lower asymptotes | beta(5, 17) |
+| `"beta"`, `"kappa"`, `"gamma"` | person, item and person-by-item coefficients | N(0, τ²), τ² ~ inverse-gamma(1, 1), one τ² per group |
+| `"X_missing"`, `"Q_missing"`, `"W_missing"` | missing covariate values | N(0, 1) |
+| `"theta.correlation"` | trait correlations | LKJ(1) |
+| `"b.correlation"`, `"a.correlation"` | correlations declared with `.correlate()` | LKJ(1) |
+
+The second argument of every normal prior is a **variance**, not a standard
+deviation. For discriminations correlated across nodes, the variance of each
+group is estimated by default, with a half-normal(0, 0.5) prior on its square
+root, and the mean stays at 1.
+
+### Fixed or estimated
+
+In a prior, a number fixes a mean or a variance, and a prior in its place
+estimates it:
+
+```python
+fixed_effects = irtree.NormalPrior(0, 10)                                # nothing estimated
+known_mean = irtree.NormalPrior(0, irtree.InvGammaPrior(1, 1))           # variance estimated
+default_b = irtree.NormalPrior(irtree.NormalPrior(0, 5), irtree.InvGammaPrior(1, 1))
+m.prior("b", irtree.NormalPrior(irtree.NormalPrior(0, 5), irtree.InvGammaPrior(1, 0.1)))
+```
+
+A new prior on `"b"` replaces the whole prior, so repeat the inner
+`NormalPrior(0, 5)` to keep the location mean estimated. Only the mean of the
+locations can be estimated. The mean of the traits is always 0, because it fixes
+the origin.
+
+**Fixing the location mean.** The node then needs an intercept to capture the gap
+between the traits and the locations, unless the fixed value is the true gap. Add
+a column of ones to the item covariates:
+
+```python
+item_table["one"] = 1.0
+fixed = (irtree.IRTree(tree=irtree.disengagement_tree())
+         .data(responses, person_id="id", item_id="item", categories_start=1,
+               item_covariates=item_table, center=True)   # leaves "one" unchanged
+         .nodes([irtree.node("rasch", item_cov=["one"]),
+                 irtree.node("rasch", item_cov=["one", "words"])])
+         .prior("b", irtree.NormalPrior(0, irtree.InvGammaPrior(1, 1))))
+fixed.build();
+```
+
+With an estimated mean, a column of ones repeats the location mean. The package
+warns, and the column should be removed.
+
+### Priors each parameter accepts
+
+| Parameter | Accepted | Update |
+|---|---|---|
+| traits, locations, coefficients | `NormalPrior` without bounds | exact at probit nodes |
+| their variances | a number or `InvGammaPrior`; `HalfNormalPrior` also for `"theta"` | exact for `InvGammaPrior`, unless the parameters are correlated |
+| discriminations | `NormalPrior` or `TruncNormalPrior` with `lower=0`; `LogNormalPrior` | exact at binary probit nodes for the first two, Metropolis-Hastings for the third |
+| lower asymptotes | `BetaPrior` | exact at probit nodes |
+| correlations | `LKJPrior(eta)`, `InverseWishartPrior(scale, df)`, `FixedCorrelation(rho)`; for two members, also a `NormalPrior` or `BetaPrior` on (−1, 1) | Metropolis-Hastings; exact for the inverse-Wishart (not for discriminations) |
+
+Anything else is refused when the prior is set, with the accepted alternatives.
+
+**Scale.** On a dimension whose nodes all have discriminations, an estimated trait
+variance leaves the scale to the prior on the discriminations. The package warns.
+
+---
+
+## 7. Running the sampler
+
+```python
+fit = m.fit(chains=4, iters=4000, seed=2026)
+```
+
+| Argument | Default | Meaning |
+|---|---|---|
+| `chains` | 4 | number of chains, run in parallel |
+| `iters` | 2000 | iterations per chain, warm-up included |
+| `warmup` | `"evidence"` | adaptive warm-up. A number, such as `500`, sets a fixed length |
+| `n_warmup` | 0 | with adaptive warm-up, a cap on its length (0 = automatic) |
+| `min_keep` | 1000 | with adaptive warm-up, the draws kept per chain at least |
+| `seed` | 42 | master seed. Each chain gets its own seed from it |
+| `thin` | 1 | keep every `thin`-th draw |
+| `workers` | one per chain, up to the number of cores | parallel processes |
+| `warm_start` | `True` | start the locations from the observed proportions |
+| `chain_dtype` | `"float32"` | `"float64"` stores the draws in double precision |
+| `progress`, `print_every` | `True`, about ten reports | with one chain, a progress line; with several, a line as each finishes |
+
+**Adaptive warm-up.** Each Metropolis-Hastings block tunes its proposal until its
+acceptance rate has stayed near its target for three windows of 100 iterations,
+or until the cap (at most half of the run). Draws are kept once every block has
+stopped tuning. When every update is exact, the first 600 iterations are
+discarded. A run needs about 1,600 iterations or more; for a shorter trial run,
+use a fixed warm-up:
+
+```python
+trial = m.fit(chains=1, iters=300, warmup=100)
+```
+
+On Windows and macOS, a script that runs several chains must call `fit()` under
+`if __name__ == "__main__":`.
+
+---
+
+## 8. Reading the results
+
+### Convergence
+
+`fit()` prints a short verdict. The details are in tables:
+
+```python
+report = fit.diagnostics()
+report.overview            # one row: status, chains, draws, counts
+report.by_kind             # worst values per kind of parameter
+report.flagged             # parameters to look at, with the reason
+report.params              # every diagnostic for every parameter
+report.sampler             # acceptance rate and end of warm-up per block
+```
+
+| Status | Meaning |
+|---|---|
+| PASS | no sign of a problem |
+| WARN | usable, but check: low effective sample size, a few more iterations to discard, or two tests that disagree |
+| FAIL | R-hat above 1.05, or both stationarity tests failed |
+
+Parameters are flagged when R-hat is above 1.01, the effective sample size is
+below 400, or the Monte Carlo standard error is above 0.10 posterior standard
+deviations. With one chain there is no R-hat, and the Geweke and
+Heidelberger-Welch tests take its place. The usual remedy for a flag is a longer
+run.
+
+### Estimates and draws
+
+```python
+fit.summary_df()                              # mean, SD, quantiles, 95% HDI, ESS
+fit.coef()["b.mean_1"]                        # one posterior mean, by name
+fit.credible_interval(level=0.90, method="eti")
+fit.draws(kind=["rho", "beta"])               # draws as a data frame
+fit.draws_array(kind="theta")                 # (array: chains × draws × parameters, names)
+```
+
+### Parameter names
+
+Names carry the node (or the nodes that share the parameter, joined by `&`), then
+the person, item or covariate, numbered from 1 in the order of the data.
+
+| Name | Parameter |
+|---|---|
+| `theta_1_25`, `theta_2&3_25` | trait of person 25 on the dimension of node 1, or of nodes 2 and 3 |
+| `b_1_4` | location of item 4 at node 1 |
+| `b_2_4_thresh_1`, `b_2_4_tau1` | first threshold or step of item 4, at a node with one format or a mixed node |
+| `a_2_4`, `c_2_4` | discrimination, lower asymptote |
+| `sigma2_1` | trait variance |
+| `b.mean_1`, `b.variance_1` | mean and variance of the locations |
+| `b.mean.binary_1`, `b.mean.poly_1` | location means at a mixed node |
+| `rho_1_2` | correlation between dimensions 1 and 2 |
+| `b.rho_2_3`, `a.rho_2_3` | correlations of locations or discriminations |
+| `beta_1_escs`, `kappa_2_words`, `gamma_1_position` | coefficients |
+| `beta.variance_1` | variance of a group of coefficients |
+| `X_missing_7_2` | person 7's missing value on the second person covariate |
+
+### Logistic metric
+
+`fit.to_logit()` reports a probit fit in logistic units (factor 1.702), with a
+`factor` column that shows what each value was multiplied by. The conversion is
+approximate: a logit refit usually differs by 1 to 3%, and by more at a node
+with a rare outcome.
+
+```python
+fit.to_logit()
+```
+
+### Comparing models
+
+`fit.waic()` and `fit.loo()` leave out one person at a time.
+
+```python
+rasch = (irtree.IRTree(tree=irtree.disengagement_tree())
+         .data(responses, person_id="id", categories_start=1)
+         .nodes([irtree.node("rasch"), irtree.node("rasch")])
+         .fit(chains=4, iters=4000, seed=2026))
+irtree.compare_loo(rasch.loo(), fit.loo())    # positive delta_elpd: the second is better
+```
+
+`loo()` uses importance sampling without Pareto smoothing. It reports a k value
+per person; estimates are unreliable for persons with k above 0.7.
+
+### Plots and report
+
+```python
+fit.plot_trace(["rho_1_2", "sigma2_1"])       # matplotlib figures
+fit.plot_posterior(["rho_1_2"])
+fit.plot_acf(["rho_1_2"])
+fit.report("model.html")                      # one self-contained HTML file
+```
+
+---
+
+## 9. The same steps as functions
+
+`IRTree` calls the functions below, which can be used directly, for example with
+NumPy arrays. The draws are the same.
+
+| Step | Function or class |
+|---|---|
+| Data from tables | `load_data(responses, spec=..., ...)` |
+| Data from arrays | `expand_data(Y, spec, categories_start=..., X=, Q=, W=, X_names=, ...)`, `center_covariates`, `scale_covariates` |
+| Node models | `make_node(name, person_covariates=..., ...)` or the classes of Section 4 |
+| Sharing and correlation | `Constraints(b_shared=[[2, 3]], a_shared=, c_shared=, gamma_shared=, b_corr=, a_corr=, theta_corr=)` |
+| Priors | `build_default_priors(spec, nodes)`, then `.set(name, prior, node=None)` |
+| Run | `irtree_fit(data, spec, nodes, priors=, constraints=, n_iter=, n_chains=, warmup_mode=, n_warmup=, ...)` |
+
+```python
+spec = irtree.disengagement_tree()
+data = irtree.expand_data(Y, spec, categories_start=1)
+nodes = [irtree.make_node("rasch"), irtree.make_node("2pl")]
+priors = irtree.build_default_priors(spec, nodes)
+priors.set("theta.correlation", irtree.LKJPrior(eta=2.0))
+f = irtree.irtree_fit(data, spec, nodes, priors=priors, n_iter=300, n_chains=1,
+                      warmup_mode="fixed", n_warmup=100, progress=False)
+```
+
+`irtree.wizard()` builds a model by asking questions, in a notebook or a terminal,
+and returns the model with its program.
+
+---
+
+## 10. Current limits
+
+| Limit | Issue |
+|---|---|
+| Probit and logit nodes cannot share a latent dimension | #33 |
+| Shared locations and discriminations are not checked for the same link or the same model family | #16, #15 |
+| With three or more correlated discrimination groups, the update of their covariance matrix is approximate (the package warns) | #23 |
+| At a mixed node, item coefficients mix more slowly than at other nodes | #30 |
+| A custom node must depend on trait and location only through their difference | #29 |
+| Thresholds and steps can be shared across nodes but not correlated | |
+
+The changes in each version are in [CHANGELOG.md](../CHANGELOG.md).

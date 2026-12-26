@@ -778,7 +778,7 @@ def gibbs_thresholds_grm(
 
 
 # ---------------------------------------------------------------------------
-# SINGLE-NODE DIFFICULTY SAMPLER
+# SINGLE-NODE GUESSING (3PL) SAMPLER
 # ---------------------------------------------------------------------------
 
 def gibbs_c_3pl(
@@ -840,8 +840,9 @@ def gibbs_c_3pl(
 # HYPERPRIOR VARIANCES (conjugate InvGamma draws)
 # ===========================================================================
 # Every estimated variance hyperparameter in the package is the variance of a
-# zero-centred Normal prior on a coefficient vector, so they all share ONE
-# full conditional:
+# Normal prior on a coefficient vector, so they all share ONE full
+# conditional (mu = 0 except for item locations, whose mean is estimated or
+# set by the user):
 #
 #     sigma^2 | x  ~  InvGamma(alpha + n/2,  beta + 0.5 * sum_i (x_i - mu)^2)
 #
@@ -876,12 +877,10 @@ def gibbs_variance_invgamma(
     alpha_prior : float, InvGamma shape alpha
     beta_prior  : float, InvGamma scale beta
     rng         : numpy Generator
-    mean        : float, prior mean mu of the coefficients.  Defaults to 0.0,
-                  which is the value used by every prior in the package that
-                  carries an estimated variance.  Exposed because the
-                  sufficient statistic is sum (x_i - mu)^2, not sum x_i^2, and
-                  silently assuming mu = 0 would bias the draw for any
-                  non-zero-centred prior.
+    mean        : float, prior mean mu of the coefficients.  Defaults to 0.0.
+                  The sufficient statistic is sum (x_i - mu)^2, so a vector with
+                  a nonzero prior mean (item locations) needs its mean here, or
+                  must be centred by the caller.
 
     Returns
     -------
@@ -933,8 +932,8 @@ def gibbs_b_variance(
     general-purpose conjugate variance draw and the sampler calls it for four
     different parameters: item difficulties b (once per b-sharing group) and
     the covariate coefficient blocks beta, kappa, and gamma (once per
-    covariate group).  All four carry a zero-centred Normal prior, so the
-    sufficient statistic sum_i x_i^2 is correct for each.
+    covariate group).  It takes no mean: the caller passes values already
+    centred at their prior mean (for b, the location mean of the group).
     """
     return gibbs_variance_invgamma(b, alpha_prior, beta_prior, rng)
 
@@ -948,9 +947,11 @@ def gibbs_b_variance(
 # mirror gibbs_theta_correlated exactly, with items in the role of persons
 # and b-groups in the role of latent dimensions.
 #
-# DERIVATION (matches §2.12 of full_conditionals_derivations.md)
-# --------------------------------------------------------------
-# For a b-correlation group of G b-sharing groups, define for item i:
+# DERIVATION (docs/full_conditionals.md, §2.12)
+# --------------------------------------------
+# For a b-correlation group of G b-sharing groups, define for item i, with the
+# locations centred at their means (run_chain subtracts the means before the
+# draw and adds them back):
 #
 #   b_i = (b_{i,g1}, ..., b_{i,gG})  ~  N_G(0, Σ_b)
 #
@@ -1176,7 +1177,8 @@ def gibbs_b_correlated_from_stats(
 ) -> list:
     """Joint MVN draw of b_i = (b_i1..b_iG) from Gaussian statistics.
 
-    For each item, b_i ~ N(0, Sigma_b) a priori and the latent likelihood
+    For each item, b_i ~ N(0, Sigma_b) a priori (the caller centres the
+    locations at their means and adds the means back) and the latent likelihood
     contributes precision diag(N_i) and linear term S_i, so
 
         b_i | rest ~ N(A_i^{-1} S_i, A_i^{-1}),   A_i = Sigma_b^{-1} + diag(N_i).
@@ -1242,9 +1244,8 @@ def compute_suff_stats(
         2PL:         n_{p,r} = Σ_{i: T_r[p,i]=1} a_i²   (weighted count)
         GRM:         n_{p,r} = number of relevant items
 
-    These match the full conditional derivations in gibbs_theta and
-    the unified compute_suff_stats path.  Crucially, using weighted item counts for 2PL
-    ensures the cross-node MVN formula Σ_p* = (Σ⁻¹ + Λ_p)⁻¹ remains
+    These match the full conditional of gibbs_theta_correlated: using weighted
+    item counts for 2PL ensures the cross-node MVN formula Σ_p* = (Σ⁻¹ + Λ_p)⁻¹ remains
     correct, where Λ_p = diag(n_{p,1}, …, n_{p,R}).
 
     Parameters
@@ -1917,9 +1918,10 @@ def gibbs_Sigma_invwishart(
 
     This function is shared by all three correlation types:
 
-    * ``b.correlation`` — data_matrix = b_matrix [I × G], μ₀ = 0
-    * ``a.correlation`` — data_matrix = a_matrix [I × G], μ₀ = μ_a
-      (log(a) for LogNormal prior; raw a for TruncNormal prior)
+    * ``b.correlation`` — data_matrix = b_matrix [I × G], μ₀ = μ_b (the
+      location means)
+    * ``a.correlation`` — data_matrix = a_matrix [I × G], μ₀ = μ_a (a proposal
+      in run_chain, because the discriminations are truncated to a > 0)
     * ``theta.correlation`` — data_matrix = theta_matrix [P × D], μ₀ = 0
 
     Parameters
@@ -1927,7 +1929,7 @@ def gibbs_Sigma_invwishart(
     data_matrix : ndarray [N, G]
         Observed parameter values (items or persons × group/dim).
     mu0 : ndarray [G]
-        Prior mean.  Pass ``np.zeros(G)`` for b and θ.
+        Prior mean; ``np.zeros(G)`` for θ.
     Psi0 : ndarray [G, G]
         Scale matrix Ψ₀ (symmetric positive definite).
     nu0 : int
