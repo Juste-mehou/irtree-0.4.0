@@ -418,7 +418,9 @@ path and the polytomous items the GRM path; θ pools both. Priors
 # 5. Correlated Latent Traits and Item Parameters
 
 With D latent dimensions each person has θ_p = (θ_p1, …, θ_pD); D ≤ R when
-nodes share a trait (`node_to_latent`).
+nodes share a trait (`node_to_latent`). All the nodes of one dimension must use
+the same link: probit and logit nodes on one dimension are refused, because
+their units differ by a factor of about 1.7 (#33). Custom nodes are not checked.
 
 ## 5.1 Modes
 
