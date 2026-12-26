@@ -730,13 +730,14 @@ def center_covariates(
 ) -> CenteredCovariates:
     """Center covariates before ``expand_data`` (``load_data(center=...)`` uses it).
 
-    The trait mean and the item-location mean are fixed (at 0 and at the prior
-    mean), so an uncentered covariate shifts every trait or location of the
-    node it enters and its effect trades off with them.  Centering removes
-    that: each coefficient keeps its meaning (an effect per unit), and only the
-    intercept changes.  irtree estimates an intercept only when the covariates
-    include a column of ones, which centering leaves unchanged; a node with
-    covariates should have one, because both means are fixed.
+    Centering keeps the meaning of each coefficient (an effect per unit) and
+    changes only the intercept.  By default the intercept is the estimated
+    location mean (``b.mean``), which absorbs the mean of an uncentered
+    covariate, so centering is optional: it makes the location mean refer to
+    the average covariate value.  When the location mean is fixed, an
+    uncentered covariate shifts the traits or locations and its effect trades
+    off with them; center it, or include a column of ones, which centering
+    leaves unchanged.
 
     ``scale=True`` also divides by the standard deviation (standardizing).  To
     scale without centering, use ``scale_covariates``.

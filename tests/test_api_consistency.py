@@ -28,7 +28,7 @@ from irtree.mcmc_sampler import _build_chain_layout, _effective_priors
 pytestmark = pytest.mark.fast
 
 NAN = float("nan")
-_HYPER = ("b.variance_", "a.variance_", "rho_", "Sigma_", "b.rho_", "a.rho_",
+_HYPER = ("b.mean", "b.variance_", "a.variance_", "rho_", "Sigma_", "b.rho_", "a.rho_",
           "beta.variance_", "kappa.variance_", "gamma.variance_")
 
 

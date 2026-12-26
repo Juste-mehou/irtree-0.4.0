@@ -138,13 +138,12 @@ def _expand_formula(
 
     The intercept that patsy adds to each formula is dropped by default
     (``drop_intercept``), so that a node that uses the covariates of two grains
-    does not get two constants, of which only the sum would be identified. A
-    node with covariates still needs one intercept: the trait mean and the
-    item-location mean are both fixed, so without one the gap between them has
-    no parameter of its own and the coefficients absorb it (identification
-    section of the paper). Add a column of ones to a covariate table, or pass
-    ``drop_intercept=False``, and name one intercept among the covariates of
-    the node, not one per grain.
+    does not get two constants, of which only the sum would be identified.
+    None is needed by default: the estimated location mean (``b.mean``) is
+    the intercept of each location group. Only when that mean is fixed does a
+    node with covariates need one: add a column of ones to a covariate table,
+    or pass ``drop_intercept=False``, and name one intercept among the
+    covariates of the node, not one per grain.
     """
     try:
         from patsy import NAAction, dmatrix
@@ -600,10 +599,9 @@ def load_data(
     drop_intercept : bool
         Drop the intercept that patsy adds to each formula (default True), so
         that a node that uses the covariates of two grains does not get two
-        intercepts. A node with covariates still needs one intercept, because
-        the trait mean and the item-location mean are both fixed: include a
-        column of ones in a covariate table, or pass ``drop_intercept=False``,
-        and name one intercept among the covariates of the node.
+        intercepts. None is needed by default, because the estimated location
+        mean acts as the intercept; one is needed only at a node whose
+        location mean is fixed.
     categories_start : int
         Required (no default): 1 if responses are coded 1..K, 0 if 0..K-1.
         Forwarded to ``expand_data``, which explains why it has no default.
@@ -611,8 +609,10 @@ def load_data(
     covariate_missing_codes : tuple
         Sentinel(s) treated as missing in X/Q/W (NaN is always missing).
     center : bool or dict
-        Subtract the mean of each covariate after alignment, so that it does
-        not shift the traits or item locations whose means are fixed.
+        Subtract the mean of each covariate after alignment.  Not needed for
+        unbiased effects while the location means are estimated (the default);
+        it makes a location mean refer to the average covariate value, and is
+        needed when a location mean is fixed.
         ``True`` centers every non-constant column of X, Q and W; a dict such
         as ``{"X": True, "Q": ["load"], "W": False}`` chooses per grain (a list
         names the columns).  Default False (covariates used as given).

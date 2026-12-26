@@ -208,7 +208,8 @@ def test_joint_path_agrees_with_the_mh_path():
     z = (mj - mm) / np.sqrt(sj ** 2 + sm ** 2)
     for prefix in ("a_", "b_", "kappa_", "theta_"):
         idx = [i for i, n in enumerate(names) if n.startswith(prefix)]
-        assert np.sqrt(np.mean(z[idx] ** 2)) < 1.6, (prefix, z[idx])
+        if len(idx) > 2:      # for the single kappa, |z| > 1.6 has probability 0.11 by chance
+            assert np.sqrt(np.mean(z[idx] ** 2)) < 1.6, (prefix, z[idx])
         assert np.max(np.abs(z[idx])) < 4.5, (prefix, z[idx])
     # theta is exact on the joint path and MH on the other.
     assert "theta_mh_0" not in rj[0].accept_rates

@@ -452,7 +452,7 @@ node level → type level → package default.
 **Package defaults:** θ ~ N(0, σ²) with σ² ~ InvGamma(1, 1) on dimensions whose
 at least one node is slope-free (Rasch, PCM, GRM without slopes), and σ² = 1
 where every node has free slopes (2PL, 3PL, GPCM, GRM with slopes;
-identification); b ~ N(0, τ²) with τ² ~ InvGamma(1, 1) per b-group (also
+identification); b ~ N(μ, τ²) with μ ~ N(0, 5) and τ² ~ InvGamma(1, 1) per b-group (also
 the GRM thresholds); a ~ TruncNormal(1, 0.5) on (0, ∞); c ~ Beta(5, 17);
 β, κ, γ ~ N(0, τ²) with τ² ~ InvGamma(1, 1); missing covariate values ~ N(0, 1);
 θ correlations estimated, LKJ(1) over all latent dimensions; b and a correlations
@@ -502,7 +502,7 @@ else, so a form answer can never run a different model than it says.
 
   | Parameter | Allowed priors | Update |
   |---|---|---|
-  | b, thresholds/steps, β, κ, γ | `NormalPrior(mean, variance)` without bounds; mean any value; variance a number or `InvGammaPrior(α, β)` | Gibbs; an estimated b variance is an exact InvGamma draw, or MH when its b-group is in a correlation block (Q3.3) |
+  | b, thresholds/steps, β, κ, γ | `NormalPrior(mean, variance)` without bounds; for b and the thresholds the mean is estimated with a `NormalPrior(mean, variance)` hyperprior (default N(0, 5)) or fixed at any value (`Q3.2.mean_mode`), for β, κ, γ it is any value; variance a number or `InvGammaPrior(α, β)` | Gibbs; an estimated b variance is an exact InvGamma draw, or MH when its b-group is in a correlation block (Q3.3) |
   | θ variance | a number (fixed), `InvGammaPrior(α, β)` or `HalfNormalPrior(scale)` on the SD; θ's mean stays 0 | InvGamma: exact draw when the trait is uncorrelated, MH on log σ² with the full multivariate density when it is in a correlation block (the default with two or more traits, since #20). HalfNormal: MH |
   | a | `TruncNormalPrior(mean, variance, lower=0)` (Gibbs) · `LogNormalPrior(mean, variance)` without bounds (MH); at a polytomous GRM with slopes, a is moved by MH under either prior | — |
   | a variance | `InvGammaPrior` or `HalfNormalPrior` in the slope prior's variance slot, with `force=True` (not with one slope per node) | MH |

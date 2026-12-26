@@ -79,6 +79,8 @@ PRIOR_PARAMS = {
     "Q_missing": ("missing item covariate values", "Q_missing", False),
     "W_missing": ("missing person x item covariate values", "W_missing", False),
 }
+#: Parameters whose prior mean can be estimated (the location mean).
+ESTIMATED_MEAN_PARAMS = {"b", "b.binary", "b.poly"}
 LOCATION_PARAMS = {"b", "b.binary", "b.poly", "beta", "kappa", "gamma"}
 MISSING_PARAMS = {"X_missing", "Q_missing", "W_missing"}
 
@@ -513,10 +515,22 @@ QUESTIONS: list[Question] = [
              options=[Option("truncnormal", "TruncNormalPrior on (0, inf) (Gibbs)"),
                       Option("lognormal", "LogNormalPrior (MH)")],
              default="truncnormal", tree_dependent=True),
+    Question("Q3.2.mean_mode", 3, "{param}: location mean", "single", group="prior", per="param",
+             description="The average location of a node's items relative to the trait mean. "
+                         "Estimated, it acts as the intercept of the node; fix it only when it is known.",
+             indices=lambda c: [p for p in (c.v("Q3.1") or []) if p in ESTIMATED_MEAN_PARAMS],
+             options=[Option("estimated", "estimated, with a Normal prior (exact draw)"),
+                      Option("fixed", "fixed at a value")],
+             default="estimated", tree_dependent=True),
     Question("Q3.2.mean", 3, "{param}: prior mean", "number", group="prior", per="param",
              indices=lambda c: [p for p in (c.v("Q3.1") or [])
                                 if p in LOCATION_PARAMS or p in MISSING_PARAMS or p == "a"],
              default=lambda c, p: (1.0 if c.v("Q3.2.family[a]") != "lognormal" else 0.0) if p == "a" else 0.0,
+             tree_dependent=True),
+    Question("Q3.2.mean_variance", 3, "{param}: prior variance of the location mean", "number",
+             group="prior", per="param", lo=1e-12,
+             indices=lambda c: [p for p in (c.v("Q3.1") or []) if p in ESTIMATED_MEAN_PARAMS],
+             default=5.0, asked=lambda c, p: c.v(f"Q3.2.mean_mode[{p}]") == "estimated",
              tree_dependent=True),
     Question("Q3.2.variance", 3, "{param}: variance", "single", group="prior", per="param",
              indices=lambda c: [p for p in (c.v("Q3.1") or [])

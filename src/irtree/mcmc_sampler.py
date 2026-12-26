@@ -60,19 +60,20 @@ handled in one place.
    dimensions with a logit/GPCM node, with the conditional prior from
    Sigma^{-1} and every node on the dimension in the target.
 5. Location move: theta_d, the b-groups on d and the GRM latent responses
-   shifted by a common c drawn from its exact conditional (Liu & Sabatti
-   2000).
+   (with their estimated means) shifted by a common c drawn from its exact
+   conditional (Liu & Sabatti 2000).
 6. sigma2 (gibbs_sigma2 or _mh_sigma2_halfnormal on uncorrelated
    dimensions; _mh_dr_variance on dimensions correlated under LKJ or a fixed
    non-zero correlation; fixed values are used as given; read from Sigma
    under InvWishart), theta correlation within each
    Constraints(theta_corr=...) block (one block of all D dims by default;
    InvWishart Gibbs per block, LKJ via _mh_rho_fisher_z for 2 dims or
-   _mh_correlation_vine for more), b.variance (InvGamma; _mh_dr_variance
+   _mh_correlation_vine for more), b.mean (Normal), b.variance (InvGamma; _mh_dr_variance
    inside a b-correlation group under LKJ or a fixed correlation).
 7. b-correlation groups: probit groups jointly given the logit groups
    (gibbs_b_correlated_from_stats / gibbs_theta_given), logit groups by
-   item-wise MH with the conditional prior; then Sigma_b.
+   item-wise MH with the conditional prior; then Sigma_b and the estimated
+   means of the groups (jointly).
 8. a-correlation groups: componentwise exact Gibbs (truncated to a > 0) or
    MH on log a for logit groups; estimated group variances (Half-Normal sd
    prior by default under LKJ/fixed); slopes centred at the prior mean for
@@ -99,6 +100,8 @@ laid out in the following canonical order, built by _build_chain_layout():
     a_{group_label}_{item}      for groups with free discriminations
     c_{group_label}_{item}      for 3PL groups only
     sigma2_{dim_label}          one scalar per latent dim
+    b.mean_{group_label}        one scalar per b-group with an estimated mean
+                                (b.mean.binary_ and b.mean.poly_ at a mixed node)
     b.variance_{group_label}    one scalar per b-group with InvGammaPrior variance
     a.variance_{group_label}    one scalar per a-group with an estimated variance
     rho_{d1}_{d2}               for d1<d2 (1-based) in the same theta_corr block,
@@ -345,6 +348,35 @@ def covariate_column_names(cov_index, data):
     }
 
 
+def _b_mean_slots(node_model) -> tuple[str, ...]:
+    """Prior keys whose mean applies to a node's locations.
+
+    One mean per location group ("b", or "b.poly" for the thresholds of a
+    polytomous node); a mixed node has separate means for its binary items
+    and its thresholds.
+    """
+    if getattr(node_model, "is_mixed", False):
+        return ("b.binary", "b.poly")
+    return ("b.poly",) if node_model.n_outcomes > 2 else ("b",)
+
+
+def _b_mean_hyper(priors, node_models, rep: int) -> dict[str, tuple[float, float] | None]:
+    """{slot: (m0, v0)} of the hyperprior on each location mean; None if fixed."""
+    out = {}
+    for which in _b_mean_slots(node_models[rep]):
+        hp = getattr(priors.resolve(which, rep), "mean", 0.0)
+        out[which] = ((float(hp.mean), float(hp.variance))
+                      if isinstance(hp, PriorSpec) else None)
+    return out
+
+
+def _b_mean_names(priors, node_models, rep: int, label: str) -> list[str]:
+    """Chain columns of the estimated location means of one b-group."""
+    return [f"b.mean{which[1:] if len(hyper) > 1 else ''}_{label}"
+            for hyper in (_b_mean_hyper(priors, node_models, rep),)
+            for which, hp in hyper.items() if hp is not None]
+
+
 def hyperparameter_column_names(spec, node_models, priors, constraints=None) -> list[str]:
     """Chain column names of every ESTIMATED hyperparameter, in chain order.
 
@@ -370,6 +402,8 @@ def hyperparameter_column_names(spec, node_models, priors, constraints=None) -> 
             out.append(f"sigma2_{_node_label(dim_to_nodes[d])}")
 
     b_groups = con.b_groups_for(R)
+    for g, rep in enumerate(con.b_representative_nodes(R)):
+        out += _b_mean_names(eff, node_models, rep, _node_label(b_groups[g]))
     for g, rep in enumerate(con.b_representative_nodes(R)):
         pr = eff.resolve("b", rep)
         if isinstance(pr, NormalPrior) and isinstance(pr.variance, InvGammaPrior):
@@ -446,6 +480,61 @@ def _effective_priors(priors: Priors, constraints, R: int) -> Priors:
     return priors
 
 
+def _b_slot(b_g, which: str) -> np.ndarray:
+    """The locations (or thresholds) of one b-group that a mean slot covers."""
+    if isinstance(b_g, NodeBParams):
+        return np.asarray(b_g.b_binary if which == "b.binary" else b_g.b_poly)
+    return np.asarray(b_g)
+
+
+def _warn_redundant_intercepts(cov_index, data, b_groups, b_mean_free, b_node_to_g,
+                               dim_to_nodes) -> None:
+    """Warn when a constant covariate repeats an estimated location mean.
+
+    An estimated mean is the intercept of its b-group.  A constant column
+    that every node of the group uses is a second one, and only their sum is
+    identified: Q or W used by the whole b-group, or X on a dimension whose
+    b-groups all have an estimated mean.
+    """
+    if cov_index is None:
+        return
+
+    def constant(M, observed, k):
+        vals = M[..., k] if observed is None else M[..., k][observed[..., k]]
+        return vals.size > 0 and np.ptp(vals) == 0 and vals.flat[0] != 0
+
+    hits = []
+    for kind, M, obs, groups, idx, names in (
+            ("person", data.X, data.X_feature_observed, cov_index.x_groups, cov_index.x_idx,
+             data.X_names),
+            ("item", data.Q, data.Q_feature_observed, cov_index.q_groups, cov_index.q_idx,
+             data.Q_names),
+            ("person-by-item", data.W, data.W_feature_observed, cov_index.w_groups,
+             cov_index.w_group_idx, data.W_names)):
+        for g, nodes in enumerate(groups):
+            if kind == "person":
+                dim = next(ns for ns in dim_to_nodes if nodes[0] in ns)
+                redundant = set(dim) <= set(nodes) and all(b_mean_free[b_node_to_g[r]]
+                                                           for r in dim)
+            else:
+                redundant = any(b_mean_free[gb] and set(b_groups[gb]) <= set(nodes)
+                                for gb in {b_node_to_g[r] for r in nodes})
+            if not redundant:
+                continue
+            for k in idx[g]:
+                if constant(M, obs, k):
+                    label = names[k] if names is not None else f"column {k + 1}"
+                    hits.append(f"{kind} covariate '{label}' at node(s) "
+                                f"{', '.join(str(r + 1) for r in nodes)}")
+    if hits:
+        warnings.warn(
+            "A constant covariate repeats the estimated location mean (b.mean), which "
+            "already acts as the intercept; only their sum is identified. Remove "
+            + "; ".join(hits)
+            + ", or fix the location mean, e.g. NormalPrior(mean=0, variance=InvGammaPrior()) on 'b'.",
+            UserWarning, stacklevel=2)
+
+
 def _build_chain_layout(
     data:        PreparedData,
     node_models: list[NodeModel],
@@ -469,6 +558,7 @@ def _build_chain_layout(
           'a_{g}'               a-group g     → [I] a columns (2PL/3PL only)
           'c_{g}'               c-group g     → [I] c columns (3PL only)
           'sigma2_{d}'          latent dim d  → 1 sigma2 column
+          'b_mean_{g}'          b-group g     → estimated location mean(s)
           'b_var_{g}'           b-group g     → 1 b.variance column (InvGammaPrior only)
 
         Correlation keys:
@@ -567,6 +657,13 @@ def _build_chain_layout(
         dim_label = _node_label(dim_to_nodes[d])
         names.append(f"sigma2_{dim_label}")
         offsets[f"sigma2_{d}"] = (start, start + 1)
+
+    # --- b.mean: estimated location means, per b-sharing group (two at a mixed node) ---
+    for g, rep_r in enumerate(b_reps):
+        start = len(names)
+        names += _b_mean_names(priors, node_models, rep_r, _node_label(b_groups[g]))
+        if len(names) > start:
+            offsets[f"b_mean_{g}"] = (start, len(names))
 
     # --- b.variance: one column per b-sharing group with an estimated variance ---
     # Nodes in the same b-group share one b array → they share one b.variance.
@@ -810,6 +907,8 @@ def _init_params(
                          (run_chain then sets fixed variances to their value)
         'log_sigma'    : list[float|None]     non-None only under a HalfNormal
                                               variance prior (MH on log sd)
+        'b.mean'       : list[dict]           length = n_b_groups;
+                         {"b" | "b.binary" | "b.poly": current location mean}
         'b.variance'   : list[float]          length = n_b_groups
                          Free InvGammaPrior entries start at 1.0; fixed entries
                          hold the constant from the prior specification.
@@ -984,6 +1083,21 @@ def _init_params(
         else:
             log_sigma.append(None)
 
+    # --- b.mean: {slot: value} per b-sharing group ---
+    # A fixed mean holds its value.  An estimated one starts at the average
+    # of the starting locations, or at the hyperprior mean without warm start.
+    b_mean = []
+    for g, rep_r in enumerate(b_reps_init):
+        cur = {}
+        for which, hp in _b_mean_hyper(priors, node_models, rep_r).items():
+            if hp is None:
+                cur[which] = float(getattr(priors.resolve(which, rep_r), "mean", 0.0))
+            elif warm_start:
+                cur[which] = float(np.mean(_b_slot(b[g], which)))
+            else:
+                cur[which] = hp[0]
+        b_mean.append(cur)
+
     # --- b.variance: one estimated variance per b-sharing group ---
     # Nodes in the same group share one b array → one shared variance.
     # Free (InvGammaPrior) entries start at 1.0; fixed entries hold the constant.
@@ -1117,6 +1231,7 @@ def _init_params(
         c=c,
         sigma2=sigma2,
         log_sigma=log_sigma,
+        **{"b.mean": b_mean},
         **{"b.variance": b_variance},
         **{"a.variance": a_variance},
         **{"a.variance.estimated": a_variance_estimated},
@@ -2105,8 +2220,12 @@ def run_chain(
                    if len(_b_groups_chk[g]) > 1 or g in _b_mh_set]
     _tau_pooled_set = set(_tau_pooled)
     # Dimensions for the theta/b location move: every b-group used on the
-    # dimension has all its members on it, and none is in a b-correlation
-    # group (whose prior couples it to other groups).
+    # dimension has all its members on it.  A group with an estimated mean
+    # shifts together with that mean, so its location prior is unchanged; a
+    # group with a fixed mean must not be in a b-correlation group (whose
+    # prior couples it to other groups).
+    _b_hyper = [_b_mean_hyper(priors, node_models, grp[0]) for grp in _b_groups_chk]
+    _b_mean_free = [any(h is not None for h in hy.values()) for hy in _b_hyper]
     _n2d_chk = (list(spec.node_to_latent) if spec is not None and spec.node_to_latent is not None
                 else list(range(R)))
     _bcorr_chk = {g for cg in _con.b_corr_groups_for(R) for g in cg}
@@ -2114,7 +2233,8 @@ def run_chain(
     _shift_dims, _shift_bgroups = [], {}
     for d_, nodes_ in enumerate(dim_to_nodes):
         gs_ = sorted({_bnode2g_chk[r_] for r_ in nodes_})
-        if all(all(_n2d_chk[m_] == d_ for m_ in _b_groups_chk[g_]) and g_ not in _bcorr_chk
+        if all(all(_n2d_chk[m_] == d_ for m_ in _b_groups_chk[g_])
+               and (g_ not in _bcorr_chk or _b_mean_free[g_])
                for g_ in gs_):
             _shift_dims.append(d_)
             _shift_bgroups[d_] = gs_
@@ -2663,6 +2783,9 @@ def run_chain(
         if all(dispatch[_r].is_augmentable for _r in dim_to_nodes[d])
     ]
 
+    _warn_redundant_intercepts(cov_index, data, _b_groups_chk, _b_mean_free, _bnode2g_chk,
+                               dim_to_nodes)
+
     if _setup_only:
         # Setup is complete and its warnings have been raised; no iteration runs.
         return None
@@ -2854,7 +2977,7 @@ def run_chain(
                     params["b"][g_b] = _gibbs.gibbs_b(
                         _Z_for_b, theta_r, tau2_r,
                         T_ab, ri_ab, ci_ab, rng, a=a_r,
-                        prior_mean=float(getattr(priors.resolve("b", r), "mean", 0.0)),
+                        prior_mean=params["b.mean"][g_b]["b"],
                     )
 
                 # Update c (Beta draw, uses full U)
@@ -2962,7 +3085,7 @@ def run_chain(
                     params["b"][g_b].b_binary = _gibbs.gibbs_b(
                         _Z_bin_resid, theta_r, _bbin_tau2,
                         T_bin, bin_row_idx[r], bin_col_idx[r], rng,
-                        prior_mean=float(getattr(_bbin_spec, "mean", 0.0)),
+                        prior_mean=params["b.mean"][g_b]["b.binary"],
                     )
 
                     # --- Polytomous subgroup: Cowles step, Z, then exact Gibbs ---
@@ -2972,7 +3095,7 @@ def run_chain(
                     _bpm_raw  = getattr(_bpm_spec, "variance", 4.0)
                     _bpm_tau2 = (float(params["b.variance"][g_b])
                                  if isinstance(_bpm_raw, PriorSpec) else float(_bpm_raw))
-                    _bpm_mu0  = float(getattr(_bpm_spec, "mean", 0.0))
+                    _bpm_mu0  = params["b.mean"][g_b]["b.poly"]
                     _bin_now  = params["b"][g_b].b_binary
 
                     def _clm(Tm, r=r, nm_r=nm_r, theta_r=theta_r, _offset=_offset,
@@ -3002,7 +3125,7 @@ def run_chain(
                     Z[r][:, nm_r.poly_idx] = Z_poly
 
                     _bp_spec  = priors.resolve("b.poly", r)
-                    _bp_mu0   = float(getattr(_bp_spec, "mean",     0.0))
+                    _bp_mu0   = params["b.mean"][g_b]["b.poly"]
                     # Resolve BEFORE casting: when the threshold prior declares a
                     # hierarchical variance (e.g. InvGammaPrior), 'variance' is a
                     # PriorSpec, not a number, and float() would raise.
@@ -3030,7 +3153,7 @@ def run_chain(
                 # --------------------------------------------------
                 elif d_info.is_polytomous:
                     _bp_spec  = priors.resolve("b.poly", r)
-                    _bp_mu0   = float(getattr(_bp_spec, "mean",     0.0))
+                    _bp_mu0   = params["b.mean"][g_b]["b.poly"]
                     # Resolve BEFORE casting: a hierarchical threshold variance
                     # is a PriorSpec; use the b-GROUP's current value.
                     _bp_var_raw = getattr(_bp_spec, "variance", 4.0)
@@ -3110,7 +3233,7 @@ def run_chain(
                         params["b"][g_b] = _gibbs.gibbs_b(
                             _Z_resid_b, theta_r, tau2_r,
                             T_r, row_idx, col_idx, rng, a=a_r,
-                            prior_mean=float(getattr(priors.resolve("b", r), "mean", 0.0)),
+                            prior_mean=params["b.mean"][g_b]["b"],
                         )
 
                     # 2PL: MH for discrimination (or Gibbs if TruncNormal prior)
@@ -3426,7 +3549,7 @@ def run_chain(
             # drawn (U = 0 at 3PL nodes; guess cells carry no Z) and with the
             # a-scaled offset.
             prec, stat = _b_gauss_stats(member_nodes)
-            mu_b_g = float(getattr(priors.resolve("b", member_nodes[0]), "mean", 0.0))
+            mu_b_g = params["b.mean"][g]["b"]
             s2_b = 1.0 / (1.0 / tau2_g + prec)
             params["b"][g] = rng.normal(s2_b * (mu_b_g / tau2_g + stat), np.sqrt(s2_b))
 
@@ -3468,7 +3591,7 @@ def run_chain(
             pr = priors.resolve(which, _b_groups_all[g][0])
             v = getattr(pr, "variance", 1.0)
             v = float(params["b.variance"][g]) if isinstance(v, PriorSpec) else float(v)
-            return float(getattr(pr, "mean", 0.0)), v
+            return params["b.mean"][g][which], v
 
         def _step(key):
             return adapt_states[key].step_size if key in adapt_states else 1.0
@@ -3525,7 +3648,7 @@ def run_chain(
                 params["b"][g] = _mk(b_bin_new, new)
             else:
                 b_arr = np.asarray(b_cur, float)
-                mu, v = _b_prior(g, "b")
+                mu, v = _b_prior(g, "b.poly" if b_arr.ndim == 2 else "b")
                 if b_arr.ndim == 1:
                     prec_q = np.full(I, 1 / v)
                     rhs_q = np.full(I, mu / v)
@@ -3807,27 +3930,25 @@ def run_chain(
         # (Liu & Sabatti 2000).  It moves the common location the Gibbs and
         # Cowles steps can only cross slowly.  Applied when every member of
         # each b-group on d is on d (the shift then touches nothing else).
-        for d_ in _shift_dims:
-            nodes_d = dim_to_nodes[d_]
-            prec_c = P * _Lam_theta[d_, d_]
-            m_p = np.zeros(P)
-            for e_ in range(D):
-                if e_ != d_ and _Lam_theta[d_, e_] != 0:
-                    m_p -= _Lam_theta[d_, e_] * params["theta"][e_] / _Lam_theta[d_, d_]
-            lin_c = -_Lam_theta[d_, d_] * np.sum(params["theta"][d_] - m_p)
-            parts = []
+        # An estimated location mean shifts with its locations, whose prior
+        # then does not depend on c; its hyperprior takes that place.
+        def _shift_terms(d_):
+            """Precision and linear term of c from the priors of the locations on d_."""
+            prec, lin = 0.0, 0.0
             for g_ in _shift_bgroups[d_]:
-                bv = params["b"][g_]
-                if isinstance(bv, NodeBParams):
-                    for vals, which in ((bv.b_binary, "b.binary"), (bv.b_poly, "b.poly")):
+                for which, hp in _b_hyper[g_].items():
+                    if hp is not None:
+                        prec += 1.0 / hp[1]
+                        lin -= (params["b.mean"][g_][which] - hp[0]) / hp[1]
+                    else:
+                        vals = _b_slot(params["b"][g_], which)
                         mu_, v_ = _b_prior(g_, which)
-                        prec_c += np.size(vals) / v_
-                        lin_c -= np.sum(np.asarray(vals) - mu_) / v_
-                else:
-                    mu_, v_ = _b_prior(g_, "b.poly" if np.ndim(bv) == 2 else "b")
-                    prec_c += np.size(bv) / v_
-                    lin_c -= np.sum(np.asarray(bv) - mu_) / v_
-            c_ = rng.normal(lin_c / prec_c, 1.0 / np.sqrt(prec_c))
+                        prec += np.size(vals) / v_
+                        lin -= np.sum(vals - mu_) / v_
+            return prec, lin
+
+        def _apply_shift(d_, c_):
+            """Add c_ to the traits, locations, estimated means and GRM Z of d_."""
             params["theta"][d_] = params["theta"][d_] + c_
             for g_ in _shift_bgroups[d_]:
                 bv = params["b"][g_]
@@ -3836,7 +3957,10 @@ def run_chain(
                     bv.b_poly = np.asarray(bv.b_poly) + c_
                 else:
                     params["b"][g_] = np.asarray(bv) + c_
-            for r_ in nodes_d:
+                for which, hp in _b_hyper[g_].items():
+                    if hp is not None:
+                        params["b.mean"][g_][which] += c_
+            for r_ in dim_to_nodes[d_]:
                 if not dispatch[r_].is_augmentable:
                     continue
                 if dispatch[r_].is_mixed:
@@ -3846,6 +3970,17 @@ def run_chain(
                     # shift that keeps both is a_i c (c when a_i = 1).
                     a_sh = _a_cur(r_) if dispatch[r_].has_discrimination else None
                     Z[r_] += c_ if a_sh is None else c_ * np.asarray(a_sh)[None, :]
+
+        for d_ in _shift_dims:
+            prec_c = P * _Lam_theta[d_, d_]
+            m_p = np.zeros(P)
+            for e_ in range(D):
+                if e_ != d_ and _Lam_theta[d_, e_] != 0:
+                    m_p -= _Lam_theta[d_, e_] * params["theta"][e_] / _Lam_theta[d_, d_]
+            lin_c = -_Lam_theta[d_, d_] * np.sum(params["theta"][d_] - m_p)
+            prec_b, lin_b = _shift_terms(d_)
+            prec_c, lin_c = prec_c + prec_b, lin_c + lin_b
+            _apply_shift(d_, rng.normal(lin_c / prec_c, 1.0 / np.sqrt(prec_c)))
         if _shift_dims:
             theta_matrix = np.column_stack([params["theta"][d_] for d_ in range(D)])
 
@@ -3947,6 +4082,22 @@ def run_chain(
                         k0 += n_pb
                     params["corr_matrix"] = C_full
 
+        # --- b.mean update: exact Normal draw per estimated mean ---
+        # mu | b, tau2 ~ N; correlated b-groups are drawn jointly given
+        # Sigma_b, after that block.  The ordering of thresholds adds no
+        # factor in mu: the ordered-normal constant is the same for every mu.
+        for g in range(len(b_groups)):
+            if g in _bcorr_chk:
+                continue
+            for which, hp in _b_hyper[g].items():
+                if hp is None:
+                    continue
+                vals = _b_slot(params["b"][g], which)
+                v_ = _b_prior(g, which)[1]
+                prec_m = vals.size / v_ + 1.0 / hp[1]
+                params["b.mean"][g][which] = float(rng.normal(
+                    (vals.sum() / v_ + hp[0] / hp[1]) / prec_m, 1.0 / np.sqrt(prec_m)))
+
         # --- b.variance update: one InvGamma draw per free b-group ---
         if any_b_tau2_free:
             for g in range(len(b_groups)):
@@ -3954,17 +4105,16 @@ def run_chain(
                     continue
                 b_g = params["b"][g]
                 # For mixed nodes, stack binary and polytomous thresholds
-                # into one flat vector — all are drawn from Normal(0, tau2).
-                rep_g = b_groups[g][0]
+                # into one flat vector, each centred at its own mean.
                 if isinstance(b_g, NodeBParams):
                     b_g_vals = np.concatenate([
-                        b_g.b_binary - float(getattr(priors.resolve("b.binary", rep_g), "mean", 0.0)),
-                        b_g.b_poly.ravel() - float(getattr(priors.resolve("b.poly", rep_g), "mean", 0.0)),
+                        b_g.b_binary - params["b.mean"][g]["b.binary"],
+                        b_g.b_poly.ravel() - params["b.mean"][g]["b.poly"],
                     ])
                 else:
                     which_g = "b.poly" if np.ndim(b_g) == 2 else "b"
                     b_g_vals = (b_g.ravel()
-                                - float(getattr(priors.resolve(which_g, rep_g), "mean", 0.0)))
+                                - params["b.mean"][g][which_g])
                 params["b.variance"][g] = _gibbs.gibbs_b_variance(
                     b_g_vals, tau2_alpha_priors[g], tau2_beta_priors[g], rng,
                 )
@@ -3976,8 +4126,7 @@ def run_chain(
             for cg_idx, cg in enumerate(b_corr_groups):
                 if not any(g_ in bvar_dr_set for g_ in cg):
                     continue
-                mu_v = np.array([float(getattr(priors.resolve("b", _b_groups_all[g_][0]),
-                                               "mean", 0.0)) for g_ in cg])
+                mu_v = np.array([params["b.mean"][g_]["b"] for g_ in cg])
                 B_c = (np.column_stack([np.asarray(params["b"][g_], dtype=np.float64)
                                         for g_ in cg]) - mu_v[None, :])
                 R_bc = np.atleast_2d(np.asarray(params["b.corr_matrix"][cg_idx], dtype=np.float64))
@@ -4018,8 +4167,7 @@ def run_chain(
                     N_cg[:, k], S_cg[:, k] = _b_gauss_stats(_b_groups_all[cg[k]])
                 # b_i ~ N(mu, Sigma_b) with each group's own prior mean: draw
                 # the centred b - mu (statistic S - N mu) and add mu back.
-                mu_cg = np.array([float(getattr(priors.resolve("b", _b_groups_all[g_][0]),
-                                                "mean", 0.0)) for g_ in cg])
+                mu_cg = np.array([params["b.mean"][g_]["b"] for g_ in cg])
                 Sc_cg = S_cg - N_cg * mu_cg[None, :]
                 logit_k = [k for k in range(G_cg) if cg[k] in _b_mh_set]
                 if not logit_k:
@@ -4109,6 +4257,26 @@ def run_chain(
                             if key in adapt_states and t < adapt_until:
                                 adapt_states[key] = adapt_step(adapt_states[key], acc, t)
                 # FixedCorrelation: no update
+
+                # Estimated means of the correlated groups, jointly:
+                # b_i ~ N(mu, Sigma_b), any fixed means held.
+                fr = [k for k in range(G_cg) if _b_mean_free[cg[k]]]
+                if fr:
+                    if b_corr_is_iw:
+                        Sigma_b = params["b.corr_matrix"][cg_idx]
+                    else:
+                        sd_b = np.sqrt([params["b.variance"][g] for g in cg])
+                        Sigma_b = params["b.corr_matrix"][cg_idx] * np.outer(sd_b, sd_b)
+                    Lam_b = np.linalg.inv(Sigma_b)
+                    b_sum = np.array([np.sum(params["b"][g]) for g in cg])
+                    fx = [k for k in range(G_cg) if k not in fr]
+                    hp_fr = np.array([_b_hyper[cg[k]]["b"] for k in fr])
+                    prec_m = I * Lam_b[np.ix_(fr, fr)] + np.diag(1.0 / hp_fr[:, 1])
+                    rhs_m = (Lam_b[fr] @ b_sum - I * Lam_b[np.ix_(fr, fx)] @ mu_cg[fx]
+                             + hp_fr[:, 0] / hp_fr[:, 1])
+                    for k, val in zip(fr, _gibbs._mvn_from_precision(prec_m, rhs_m, rng),
+                                      strict=True):
+                        params["b.mean"][cg[k]]["b"] = float(val)
 
         # === a.corr joint draws =============================================
         if any_a_corr:
@@ -4561,8 +4729,21 @@ def run_chain(
                 eta2 = eta if eta.ndim == 2 else eta[:, None]
                 tau2_k, _hp_k, mu_k = _coef_prior("kappa", g, grp[0])
                 # eta_ij ~ N(mu_b - q_i'kappa, tau2_b)  =>  mu_b - eta_ij = q_i'kappa + e
-                kap_new = _asis_draw(mu_b - eta2, Qd, np.full(I, 1.0 / tau2_b),
-                                     tau2_k, mu_k)
+                hp_b = _b_hyper[gb][which]
+                if hp_b is None:
+                    kap_new = _asis_draw(mu_b - eta2, Qd, np.full(I, 1.0 / tau2_b),
+                                         tau2_k, mu_k)
+                else:
+                    # An estimated mean is the intercept of this regression.
+                    # Drawing it jointly with kappa keeps both mixing when the
+                    # covariates are not centred.
+                    K_q = Qd.shape[1]
+                    drawn = _asis_draw(eta2, np.column_stack([np.ones(I), -Qd]),
+                                       np.full(I, 1.0 / tau2_b),
+                                       np.r_[hp_b[1], np.full(K_q, tau2_k)],
+                                       np.r_[hp_b[0], np.full(K_q, mu_k)])
+                    params["b.mean"][gb][which] = float(drawn[0])
+                    kap_new = drawn[1:]
                 new_shift = Qd @ kap_new
                 params["kappa"][g] = kap_new
                 params["b"][gb] = eta + (new_shift[:, None] if b_arr.ndim == 2 else new_shift)
@@ -4598,8 +4779,25 @@ def run_chain(
                             m_p -= _Lam[d_, e_] * params["theta"][e_] / _Lam[d_, d_]
                     tau2_x, _hp_x, mu_x = _coef_prior("beta", g, grp[0])
                     # zeta_p - m_p = x_p'beta + e,  e ~ N(0, 1/Lam_dd)
-                    bet_new = _asis_draw((zeta - m_p)[:, None], Xd,
-                                         np.full(P, _Lam[d_, d_]), tau2_x, mu_x)
+                    if d_ in _shift_dims and any(_b_mean_free[g_] for g_ in _shift_bgroups[d_]):
+                        # beta and a shift c of the origin, jointly: with
+                        # covariates that are not centred, x_p'beta moves the
+                        # level of the combined trait, which the locations and
+                        # their estimated means have to follow.
+                        #     zeta_p + c - m_p = x_p'beta + e
+                        prec_s, lin_s = _shift_terms(d_)
+                        K_x = Xd.shape[1]
+                        drawn = _asis_draw((zeta - m_p)[:, None],
+                                           np.column_stack([-np.ones(P), Xd]),
+                                           np.full(P, _Lam[d_, d_]),
+                                           np.r_[1.0 / prec_s, np.full(K_x, tau2_x)],
+                                           np.r_[lin_s / prec_s, np.full(K_x, mu_x)])
+                        _apply_shift(d_, float(drawn[0]))
+                        zeta = zeta + float(drawn[0])
+                        bet_new = drawn[1:]
+                    else:
+                        bet_new = _asis_draw((zeta - m_p)[:, None], Xd,
+                                             np.full(P, _Lam[d_, d_]), tau2_x, mu_x)
                     params["beta"][g] = bet_new
                     params["theta"][d_] = zeta - Xd @ bet_new
 
@@ -4686,6 +4884,13 @@ def run_chain(
                 if f"c_{g}" in offsets:
                     s, e = offsets[f"c_{g}"]
                     row[s:e] = params["c"][g]
+
+            # b.mean: the estimated location means of each b-group
+            for g in range(len(b_groups)):
+                if f"b_mean_{g}" in offsets:
+                    s, e = offsets[f"b_mean_{g}"]
+                    row[s:e] = [params["b.mean"][g][w] for w, hp in _b_hyper[g].items()
+                                if hp is not None]
 
             # b.variance: one value per b-group
             for g in range(len(b_groups)):

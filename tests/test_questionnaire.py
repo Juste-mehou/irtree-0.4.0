@@ -95,7 +95,8 @@ def test_compiled_covariate_model_matches_hand_written_wrapper_code():
         "Q2.1[1]": "rasch", "Q2.1[2]": "2pl",
         "Q4.0": True, "Q4.1": [[1, 2]],
         "Q2.3[1]": ["X", "Q"], "Q2.3a.X[1]": ["female", "escs"], "Q2.3a.Q[1]": ["load"],
-        "Q3.0": False, "Q3.1": ["b", "a"], "Q3.2.scope[b]": "node1", "Q3.2.mean[b]": 0.5,
+        "Q3.0": False, "Q3.1": ["b", "a"], "Q3.2.scope[b]": "node1", "Q3.2.mean_mode[b]": "fixed",
+        "Q3.2.mean[b]": 0.5,
         "Q3.2.variance[b]": "fixed", "Q3.2.value[b]": 2.0,
         "Q3.3": True, "Q3.3a": ["theta"], "Q3.3c.prior[theta]": "lkj", "Q3.3c.eta[theta]": 2.0,
         **FAST})

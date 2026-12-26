@@ -548,6 +548,10 @@ def _prior_mean(ctx, p, options):
     return Example("0", "the middle of the probit scale")
 
 
+def _mean_variance(ctx, p, options):
+    return Example("5", "95% of the prior within 4.4 of its centre")
+
+
 _FIXED_VALUE = {"theta": ("1", "variance 1 fixes the trait scale"),
                 "a": ("0.25", "SD 0.5 around the prior mean"),
                 "beta": ("1", "SD 1 per unit of the covariate"),
@@ -698,7 +702,8 @@ EXAMPLES = {
     "Q2.2b.counts": _counts, "Q4.1": _share_b, "Q4.2": _share_a, "Q4.3": _share_c,
     "Q2.3": _first_options(3, "X = person, Q = item, W = person x item; or none"),
     "Q2.3a.X": _subset, "Q2.3a.Q": _subset, "Q2.3a.W": _subset, "Q4.4": _share_gamma,
-    "Q3.1": _prior_params, "Q3.2.mean": _prior_mean, "Q3.2.value": _fixed_value,
+    "Q3.1": _prior_params, "Q3.2.mean": _prior_mean, "Q3.2.mean_variance": _mean_variance,
+    "Q3.2.value": _fixed_value,
     "Q3.2.alpha": _ig_alpha, "Q3.2.beta": _ig_beta, "Q3.2.scale": _hn_scale,
     "Q3.2.c_alpha": _c_alpha, "Q3.2.c_beta": _c_beta,
     "Q3.3b": _corr_blocks, "Q3.3c.eta": _eta, "Q3.3c.rho": _rho,
