@@ -208,13 +208,19 @@ class NormalPrior(PriorSpec):
 
     Parameters
     ----------
+    mean : float or NormalPrior
+        A number fixes the mean.  For the item locations (b, b.binary,
+        b.poly) a NormalPrior here is a hyperprior: the mean is estimated,
+        one per location group.  The default b prior does this with N(0, 5).
+    variance : float or PriorSpec
+        A number fixes the variance; an InvGammaPrior estimates it.
     lower, upper : Optional[float]
         Truncation bounds.  None means unbounded on that side.
         Bounds are used for correlations (two-dimensional blocks) and
         slopes; location parameters (theta, b, beta, kappa, gamma) reject
         them at set() time, because their Gibbs draws are unbounded.
     """
-    mean:     float = 0.0
+    mean:     float | PriorSpec = 0.0
     variance: float | PriorSpec = 1.0
     lower:    float | None = None
     upper:    float | None = None
@@ -223,13 +229,15 @@ class NormalPrior(PriorSpec):
         self._validate_bounds(self.lower, self.upper)
 
     def free_slots(self) -> list[str]:
-        return ["variance"] if isinstance(self.variance, PriorSpec) else []
+        return [s for s in ("mean", "variance") if isinstance(getattr(self, s), PriorSpec)]
 
     def display(self, param_name: str) -> str:
+        mean = (f"[estimated~{self.mean.display(param_name)}]"
+                if isinstance(self.mean, PriorSpec) else self.mean)
         if isinstance(self.variance, PriorSpec):
-            base = f"Normal({self.mean}, [estimated~{self.variance.__class__.__name__}] {param_name}.variance)"
+            base = f"Normal({mean}, [estimated~{self.variance.__class__.__name__}] {param_name}.variance)"
         else:
-            base = f"Normal({self.mean}, {self.variance})"
+            base = f"Normal({mean}, {self.variance})"
         return base + self._bounds_str(self.lower, self.upper)
 
     def __repr__(self) -> str:
@@ -663,7 +671,11 @@ def _corr_chain_names(R: int) -> list[str]:
 def _make_defaults() -> dict[str, PriorSpec]:
     return {
         "theta":             NormalPrior(mean=0.0, variance=InvGammaPrior()),
-        "b":                 NormalPrior(mean=0.0, variance=InvGammaPrior()),
+        # The trait mean (0) fixes the origin of a dimension, so the average
+        # location of a b-group is identified and is estimated.  Variance 5
+        # keeps 95% of the prior mass within 4.4 of the trait mean.
+        "b":                 NormalPrior(mean=NormalPrior(mean=0.0, variance=5.0),
+                                         variance=InvGammaPrior()),
         "a":                 TruncNormalPrior(mean=1.0, variance=0.5, lower=0.0),
         "c":                 BetaPrior(alpha=5.0, beta=17.0),
         # Traits are correlated by default: the correlations are scale-free,
@@ -727,6 +739,14 @@ class Priors:
 
         NormalPrior(mean=0, variance=InvGammaPrior())      # Gibbs (conjugate)
         NormalPrior(mean=0, variance=HalfNormalPrior(1.0)) # MH
+
+    Estimated location mean
+    -----------------------
+    By default each location group has an estimated mean, so no intercept
+    covariate is needed.  A number in the mean slot fixes it::
+
+        NormalPrior(mean=NormalPrior(0, 5), variance=InvGammaPrior())  # estimated (default)
+        NormalPrior(mean=0, variance=InvGammaPrior())                  # fixed at 0
 
     See module docstring for the full list of parameter keys, correlation
     specification options, and chain column naming conventions.
@@ -1212,6 +1232,9 @@ class Priors:
             print(rule1)
 
         print("Level key:  [1] package default  [2] type-level  [3] node-level")
+        mean_names = [n for n in self.free_params(constraints) if n.startswith("b.mean")]
+        if mean_names:
+            print(f"Estimated location means (chain columns): {', '.join(mean_names)}")
         auto_theta = sorted(r + 1 for (p_, r) in self._auto_node_level if p_ == "theta")
         if auto_theta:
             print(f"Automatic: theta variance fixed at 1 at nodes {auto_theta} "
@@ -1482,6 +1505,7 @@ def _base_param(param: str) -> str:
 
 
 _LOCATION_PARAMS = {"theta", "b", "b.binary", "b.poly", "beta", "kappa", "gamma"}
+_ESTIMATED_MEAN_PARAMS = {"b", "b.binary", "b.poly"}
 _MISSING_PARAMS = {"X_missing", "Q_missing", "W_missing"}
 
 
@@ -1496,6 +1520,8 @@ def _check_sampler_support(param: str, prior_spec: PriorSpec) -> None:
     * location parameters (theta, b, b.binary, b.poly, beta, kappa, gamma):
       a Normal prior without bounds (the Gibbs draws are unbounded Normal);
       theta's mean must be 0 (it fixes the location of the latent scale);
+      a mean slot holds a number, or for b, b.binary and b.poly a
+      NormalPrior with a fixed mean and variance (estimated location mean);
       a variance slot holds a number or an InvGammaPrior, and a
       HalfNormalPrior only for theta (the only MH variance block);
     * missing covariate values: a Normal prior with a fixed mean and variance;
@@ -1505,6 +1531,20 @@ def _check_sampler_support(param: str, prior_spec: PriorSpec) -> None:
     name = type(prior_spec).__name__
     lo = getattr(prior_spec, "lower", None)
     hi = getattr(prior_spec, "upper", None)
+
+    mean = getattr(prior_spec, "mean", None)
+    if isinstance(mean, PriorSpec):
+        if param not in _ESTIMATED_MEAN_PARAMS:
+            raise NotImplementedError(
+                f"An estimated mean for '{param}' is not supported; give a number. "
+                f"Only the item locations (b, b.binary, b.poly) have an estimated mean.")
+        if (not isinstance(mean, NormalPrior) or mean.is_bounded
+                or isinstance(mean.mean, PriorSpec) or isinstance(mean.variance, PriorSpec)
+                or not float(mean.variance) > 0):
+            raise TypeError(
+                f"The hyperprior on the mean of '{param}' must be an unbounded "
+                f"NormalPrior with a fixed mean and a positive variance, e.g. "
+                f"NormalPrior(mean=0, variance=5); got {mean!r}.")
 
     if param in _LOCATION_PARAMS:
         if not isinstance(prior_spec, (NormalPrior, TruncNormalPrior)):

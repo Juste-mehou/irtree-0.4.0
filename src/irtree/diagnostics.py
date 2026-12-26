@@ -765,6 +765,7 @@ _NAME_RULES = [
     (re.compile(r"^(?P<kind>[bac])_(?P<node>[^_]+)_(?P<index>\d+)$"), None),
     (re.compile(r"^sigma2_(?P<node>[^_]+)$"), "sigma2"),
     (re.compile(r"^(?P<kind>(?:b|a|beta|kappa|gamma)\.variance)_(?P<node>[^_]+)$"), None),
+    (re.compile(r"^(?P<kind>b\.mean(?:\.binary|\.poly)?)_(?P<node>[^_]+)$"), None),
     (re.compile(r"^rho_(?P<node>\d+_\d+)$"), "rho"),
     (re.compile(r"^(?P<kind>[ab]\.rho)_(?P<node>[^_]+_[^_]+)$"), None),
     (re.compile(r"^Sigma_theta_(?P<node>\d+_\d+)$"), "Sigma_theta"),
@@ -779,7 +780,7 @@ def parse_param_name(name: str) -> dict:
     """Split a chain column name into kind, node, index and sub.
 
     kind  : parameter type (theta, b, a, c, threshold, step, sigma2, rho,
-            b.variance, beta, kappa, gamma, X_missing, ...).
+            b.mean, b.variance, beta, kappa, gamma, X_missing, ...).
     node  : the node label, or for theta / sigma2 the dimension label (the
             '&'-joined nodes that share it), for correlations the pair.
     index : person or item number (int), or covariate name for coefficients.

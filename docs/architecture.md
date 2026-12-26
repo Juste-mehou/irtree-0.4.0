@@ -199,7 +199,11 @@ all of them:
 
 -   **Location.** θ has prior mean 0 on every dimension; shifting θ and b of
     a dimension together leaves the likelihood unchanged, so this pins the
-    location.
+    location. The average location of a b-group is then identified and is
+    estimated by default (`b.mean`, hyperprior N(0, 5)): it is the intercept
+    of the group, so no constant covariate is needed (one that repeats it is
+    warned about at setup) and covariates need no centering. A number in the
+    mean slot of the b prior fixes it.
 -   **Scale.** On a dimension whose nodes all have free slopes,
     `Priors.from_spec` fixes σ² = 1 (the usual 2PL convention), flagged as
     automatic in `priors.summary()`. A dimension with at least one
@@ -715,10 +719,12 @@ features are drawn each iteration, conditional on the observed ones
 (`full_conditionals.md` §2.11.2). The working copies (`X_working` etc.) hold
 the current draws, and every cell enters the likelihood (full imputation).
 
-**Centering.** `expand_data` uses covariates as given. The trait mean and the
-item-location mean are fixed, so an uncentered covariate shifts every trait
-or location it explains and its coefficient trades off with them; centering
-removes that and leaves each coefficient's meaning unchanged.
+**Centering.** `expand_data` uses covariates as given. By default the
+estimated location mean (`b.mean`) absorbs the mean of an uncentered
+covariate, so centering is optional and only changes what the location mean
+refers to. When a location mean is fixed, an uncentered covariate shifts the
+traits or locations it explains and its coefficient trades off with them;
+centering removes that and leaves each coefficient's meaning unchanged.
 `center_covariates` does it for arrays, and `load_data(center=...)` for data
 frames. Scaling is separate: `scale_covariates` and `load_data(scale=...)`
 divide by the standard deviation without centering. Neither is applied by
@@ -925,6 +931,7 @@ Any prior's `variance` may be a number (fixed) or a `PriorSpec` on (0, ∞)
 ```python
 priors.set("b", NormalPrior(mean=0, variance=4.0))                           # fixed
 priors.set("b", NormalPrior(mean=0, variance=InvGammaPrior()))               # estimated, InvGamma(1, 1): Gibbs
+priors.set("b", NormalPrior(mean=NormalPrior(0, 5), variance=InvGammaPrior()))  # mean estimated too (default for b)
 priors.set("b", NormalPrior(mean=0, variance=InvGammaPrior(alpha=2, beta=1)))
 priors.set("theta", NormalPrior(mean=0, variance=HalfNormalPrior(scale=1.0)))  # SD prior: MH, warns
 ```
@@ -969,10 +976,10 @@ InverseWishartPrior(scale=None, df=None); InverseWishartPrior.vague(G)
 | Parameter | Default | Update |
 |----|----|----|
 | θ | Normal(0, σ²), σ² ~ InvGamma(1, 1) on dimensions with a slope-free node; σ² = 1 where every node has free slopes | Gibbs |
-| b | Normal(0, τ²_g), τ²_g ~ InvGamma(1, 1) per b-group | Gibbs |
+| b | Normal(μ_g, τ²_g), μ_g ~ Normal(0, 5), τ²_g ~ InvGamma(1, 1) per b-group | Gibbs |
 | a | TruncNormal(1, 0.5) on (0, ∞) | Gibbs |
 | c | Beta(5, 17) | Gibbs (probit), MH (logit) |
-| GRM thresholds (`b.poly`) | Normal(0, τ²_g), τ²_g estimated | Gibbs + Cowles step |
+| GRM thresholds (`b.poly`) | Normal(μ_g, τ²_g), both estimated as for b; a mixed node has separate means for its binary items and its thresholds | Gibbs + Cowles step |
 | β, κ, γ | Normal(0, τ²_g), τ²_g ~ InvGamma(1, 1) per group | Gibbs (MH with a logit member) |
 | X/Q/W missing | Normal(0, 1) per feature | Gibbs (MH where a logit node uses it) |
 | θ correlation | `LKJPrior(eta=1)` over all D dimensions (D ≥ 2) | MH (Fisher-z, vine for D > 2) |

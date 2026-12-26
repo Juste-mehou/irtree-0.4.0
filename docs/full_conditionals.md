@@ -138,7 +138,7 @@ $$\boxed{\sigma^{2} \mid \theta \sim \mathrm{InvGamma}\!\left(\alpha_{0} + \frac
 
 Two constraints fix the latent scale, and every derivation below assumes them.
 
-- **Location.** Every trait has prior mean 0. Shifting all $\theta_{pr}$ and all $b_{ir}$ of a dimension by the same constant leaves every likelihood term unchanged, so the zero mean of $\theta$ is what pins the location. (The θ prior mean is therefore not a free setting.)
+- **Location.** Every trait has prior mean 0. Shifting all $\theta_{pr}$ and all $b_{ir}$ of a dimension by the same constant leaves every likelihood term unchanged, so the zero mean of $\theta$ is what pins the location. (The θ prior mean is therefore not a free setting.) The mean of the locations is not part of this indeterminacy: once θ is pinned the data determine it, and it is estimated by default (§2.8a).
 - **Scale.** On a dimension whose nodes all have free discriminations, the likelihood depends on $a_{ir}\theta_{pr}$ only through the product, so $a \to c\,a$, $\theta \to \theta/c$ leaves it unchanged. `Priors.from_spec` fixes $\sigma^2_d = 1$ on those dimensions (the usual 2PL convention). On a dimension with at least one node with $a = 1$ (Rasch, GRM, PCM), the scale is fixed by that node and $\sigma^2_d$ is estimated (§2.7); fixing it as well would be a second, substantive restriction. The transformation rescales each dimension separately, and correlations are scale-free, so the correlations of $\theta$ are identified under either convention. A user `priors.set("theta", ...)` replaces the default.
 
 ### 1.5 One latent view for every augmented node
@@ -372,6 +372,21 @@ The per-group formula reduces to this when $g$ contains all items across all nod
 
 ------------------------------------------------------------------------
 
+### 2.8a $\mu_{g}$ — mean of the item locations, Normal hyperprior
+
+Prior $b_i \sim \mathcal N(\mu_g, \tau^2_g)$, $\mu_g \sim \mathcal N(m_0, v_0)$ with $m_0 = 0$, $v_0 = 5$ by default. By §1.2, with $n_g$ locations (or thresholds) in the group,
+
+$$\boxed{\mu_g \mid b_g, \tau^2_g \sim \mathcal N\!\left(\frac{\sum_i b_i/\tau^2_g + m_0/v_0}{n_g/\tau^2_g + 1/v_0},\; \frac{1}{n_g/\tau^2_g + 1/v_0}\right).}$$
+
+- **Thresholds.** The order restriction multiplies the density by $(M-1)!$ whatever $\mu_g$ is (the thresholds are exchangeable before ordering), so the formula holds unchanged.
+- **Mixed nodes** have one mean for the binary items and one for the thresholds, and one variance.
+- **Correlated b-groups.** With $b_i \sim \mathcal N_G(\mu, \Sigma_b)$, the vector $\mu$ is Normal with precision $I\,\Sigma_b^{-1} + V_0^{-1}$ and linear term $\Sigma_b^{-1}\sum_i b_i + V_0^{-1} m_0$; means that are fixed are conditioned on.
+- **Chain columns** `b.mean_{group}`; `b.mean.binary_{group}` and `b.mean.poly_{group}` at a mixed node.
+
+$\mu_g$ is the intercept of its b-group: a constant covariate used by the whole group is identified only through its sum with $\mu_g$ (`run_chain` warns).
+
+------------------------------------------------------------------------
+
 ### 2.9 $\Sigma$ — independent case as block-diagonal
 
 When traits are independent (`FixedCorrelation(rho=0)`; the default is `LKJPrior(eta=1)`), $\Sigma = \mathrm{diag}(\sigma^{2}_{1}, \ldots, \sigma^{2}_{D})$. There is no joint update. Each estimated $\sigma^{2}_{d}$ is updated independently via §2.7, and `gibbs_theta_correlated` takes its elementwise path.
@@ -555,7 +570,7 @@ When a b-correlation group of $G$ b-sharing groups is declared (`Constraints(b_c
 
 $$b_{i} = (b_{i,g_1}, \ldots, b_{i,g_G})^{\top} \sim \mathcal{N}_{G}(\boldsymbol\mu_b,\; \Sigma_{b}),$$
 
-with $\boldsymbol\mu_b$ the groups' prior means (0 by default). The draw below is written for $\boldsymbol\mu_b = \mathbf 0$; with non-zero means the code draws the centred $b_i - \boldsymbol\mu_b$ (statistic $S_i - \Lambda_i\boldsymbol\mu_b$) and adds $\boldsymbol\mu_b$ back.
+with $\boldsymbol\mu_b$ the groups' current means (§2.8a). The draw below is written for $\boldsymbol\mu_b = \mathbf 0$; with non-zero means the code draws the centred $b_i - \boldsymbol\mu_b$ (statistic $S_i - \Lambda_i\boldsymbol\mu_b$) and adds $\boldsymbol\mu_b$ back.
 
 Every node $r$ of group $g_k$ contributes, on its latent mask (§1.5), $Z_{pir} = a_{ir}(\theta_{pr} - b_{i,g_k} + \text{offset}_{pir}) + \epsilon$. The statistics of item $i$ for group $g_k$ are summed over **all** member nodes of the group (the $U=0$ cells at 3PL nodes, the $a$-scaled offset removed):
 
@@ -971,6 +986,8 @@ $$\boxed{c \sim \mathcal{N}\!\left(\frac{-\Lambda_{dd}\sum_p(\theta_{pd} - m_{pd
 
 It is applied to a dimension when every member of each b-group used on it is on that dimension and none of those groups is in a b-correlation group (whose prior would couple the shift to other groups). Implemented inline in `run_chain` after the θ draw.
 
+**With an estimated location mean** (the default) $\mu_g$ is shifted too. Then $b - \mu_g$ does not change, the location prior drops out of the conditional of $c$, and the hyperprior $\mathcal N(\mu_g + c;\, m_0, v_0)$ takes its place. This also makes the move valid for correlated b-groups, whose prior depends on $b - \mu$ only.
+
 ### 5.3 Interweaving for covariate effects (ASIS)
 
 **The problem.** The θ, $b$ and coefficient draws use the *non-centred* form: $b_i \sim \mathcal{N}(\mu_b, \tau^2)$ with predictor $\theta - b_i + Q_i^\top\kappa$. In that form κ can move only as far as $b$ lets it, so the pair crawls along the ridge $b - Q\kappa = \text{const}$ (§2.11.5). The same holds for β and θ.
@@ -981,6 +998,11 @@ $$\eta = b - Q\kappa; \qquad \kappa \sim p(\kappa \mid \eta); \qquad b = \eta + 
 
 is an exact Gibbs step in the centred parameterization, and it leaves every likelihood term (and every cached logit likelihood) unchanged. $p(\kappa \mid \eta)$ is a Bayesian linear regression, $\mu_b - \eta_i = Q_i^\top\kappa + e_i$ with $e_i \sim \mathcal{N}(0, \tau^2)$, under κ's Normal prior. For β the centred location is $\zeta_{pd} = \theta_{pd} + X_p^\top\beta$, and the regression uses the conditional prior of $\theta_{pd}$ given the other dimensions (precision $\Lambda_{dd}$). Interleaving the non-centred draws (§2.11.1) with this centred one combines the strengths of both: whichever form mixes well for the data at hand dominates. Implemented inline in `run_chain` (`_asis_draw`), after the coefficient draws; skipped for a group when some node sharing $b$ (or θ) does not use the coefficient, or when $b$ is in a b-correlation group or is mixed-format. At an augmented GRM node $Q_i^\top\kappa$ sits in the mean of $Z$ and the thresholds in its cut points, and the κ move shifts both by $\delta_i = Q_i^\top(\kappa' - \kappa)$; the latent responses of item $i$ are shifted by $a_i\delta_i$ ($\delta_i$ without discriminations) so that they keep matching their outcomes and the latent regression. Without that shift a later block conditioning on $Z$ in the same iteration (the missing covariates) would see latent responses that no longer belong to the current parameters.
 
+**With an estimated location mean** the intercept joins each draw, so uncentered covariates do not slow the chain:
+
+- κ step: $(\mu_g, \kappa)$ are drawn jointly from the regression $\eta_i = \mu_g - q_i^\top\kappa + e_i$.
+- β step: $\beta$ is drawn jointly with a shift $c$ of the origin (§5.2) from $\zeta_{pd} + c - m_{pd} = x_p^\top\beta + e_p$, where $c$ has the Gaussian kernel of the location move without its θ term.
+
 ## 6. Summary table
 
 Defaults are marked (default). "Gibbs" means an exact draw from the full conditional; "MH" a Metropolis-Hastings step tuned during warm-up.
@@ -989,12 +1011,13 @@ Defaults are marked (default). "Gibbs" means an exact draw from the full conditi
 |----|----|----|----|----|
 | $\theta_{p}$, all probit nodes (Rasch, 2PL/3PL, GRM; independent or correlated) | $\mathcal{N}_D(0, \Sigma)$, $\Sigma = DRD$ | (Multivariate) Normal, weighted by $a^2$; no $b$ term at GRM nodes | Gibbs | 2.1–2.6 |
 | $\theta$ on a dimension with a logit/GPCM/custom node | same | none | MH per person | 3.4 |
-| $b_{ir}$, probit nodes | $\mathcal{N}(\mu_b, \tau^2)$ (default $\mu_b=0$) | Normal (weighted) | Gibbs | 2.2, 2.4 |
+| $b_{ir}$, probit nodes | $\mathcal{N}(\mu_g, \tau^2)$, $\mu_g$ estimated (default) or fixed | Normal (weighted) | Gibbs | 2.2, 2.4 |
 | $b$ of a group with a logit/GPCM member; GPCM steps | same | none | MH per item | 3.4–3.5 |
 | $\tau_{i,k}$ (GRM thresholds) | $\mathcal{N}(\mu_0, \tau^2)$, ordered | prior truncated to $(L_k, U_k)$, after a Cowles step | Gibbs (+ MH move) | 2.10, 5.1 |
 | $\sigma^{2}_{d}$, uncorrelated dimension | InvGamma(1, 1) on dimensions with a slope-free node; fixed at 1 where every node has free slopes (default) | Inverse-Gamma | Gibbs | 1.4, 2.7 |
 | $\sigma^{2}_{d}$, correlated dimension ($\Sigma = DRD$, $R \ne I$) | same | none ($R$ enters) | MH on $\log \sigma^2_d$ | 2.7 |
 | $\sigma_{d}$ (opt-in) | HalfNormal$(0, s)$ on the SD | none | MH on $\log\sigma$ | 4 |
+| $\mu_{g}$ (location mean per b-group) | $\mathcal N(0, 5)$ (default) | Normal; multivariate for correlated groups | Gibbs | 2.8a |
 | $\tau^{2}_{g}$ (per b-group), and β/κ/γ variances | InvGamma(1, 1) (default) | Inverse-Gamma | Gibbs | 2.8, 4a |
 | $\tau^{2}_{g}$ of a b-group in a b-correlation group (LKJ or fixed $R_b \ne I$) | same | none ($R_b$ enters) | MH on $\log \tau^2_g$ | 2.8 |
 | $a_{ir}$, probit 2PL/3PL | TruncNormal$(1, 0.5)$ on $(0,\infty)$ (default) | Truncated Normal | Gibbs | 3.1a |

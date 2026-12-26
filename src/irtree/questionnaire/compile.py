@@ -290,7 +290,11 @@ def prior_lines(v, ctx, prog: Program) -> list[str]:
         else:                                    # locations and coefficients
             var = _variance_expr(v, p, prog) or lit(float(v[f"Q3.2.value[{p}]"]))
             prog.imports.add("NormalPrior")
-            spec = f"NormalPrior(mean={lit(float(v[f'Q3.2.mean[{p}]']))}, variance={var})"
+            mean = lit(float(v[f"Q3.2.mean[{p}]"]))
+            if v.get(f"Q3.2.mean_mode[{p}]") == "estimated":
+                mean_var = lit(float(v[f"Q3.2.mean_variance[{p}]"]))
+                mean = f"NormalPrior(mean={mean}, variance={mean_var})"
+            spec = f"NormalPrior(mean={mean}, variance={var})"
         node = "" if p in MISSING_PARAMS else _node_arg(v, p)
         lines.append(f"model.prior({lit(key)}, {spec}{node})  # Q3.2")
 

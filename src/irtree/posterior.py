@@ -1025,6 +1025,7 @@ def logit_scale_factors(param_names, data, spec, node_models, priors,
     b_fac = [_group_factor("b", grp, lambda r: s[node_to_dim[r]]) for grp in b_groups]
     for g, f in enumerate(b_fac):
         _put(f"b_{g}", f)
+        _put(f"b_mean_{g}", f)
         _put(f"b_var_{g}", f ** 2)
 
     # a (slopes) and their variance, per a-group

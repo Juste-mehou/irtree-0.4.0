@@ -57,6 +57,21 @@ All notable changes to `irtree` are documented here. The format follows
   NumPy array [chains, draws, parameters].
 
 ### Changed
+- The mean of the item locations is estimated by default, one per location
+  group, with a N(0, 5) hyperprior (#31): the default b prior is now
+  `NormalPrior(mean=NormalPrior(0, 5), variance=InvGammaPrior(1, 1))`. The
+  trait mean alone fixes the origin, so the gap between traits and locations
+  is identified by the data. No intercept covariate is needed and covariates
+  need no centering; a constant covariate that repeats the location mean is
+  warned about at setup. New chain columns `b.mean_{group}` (`b.mean.binary_`
+  and `b.mean.poly_` at a mixed node), rescaled by `to_logit()`. **A number in
+  the mean slot fixes the mean**: `NormalPrior(0, InvGammaPrior(1, 1))` on b
+  is the previous default, with the same draws for a given seed.
+- The location move shifts the estimated means with the locations (and then
+  also runs for correlated location groups); the interweaving steps draw kappa
+  jointly with the location mean, and beta jointly with a shift of the origin.
+- A prior in the mean slot of any other parameter is refused by `set()`; it
+  used to be accepted and crash in `fit()`.
 - Questionnaire: an estimated slope variance is offered again at probit 3PL
   nodes, in shared slope groups of probit nodes and with a LogNormal slope
   prior (the sampler paths that rejected them were fixed); only nodes with one
