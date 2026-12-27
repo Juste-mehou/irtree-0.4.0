@@ -321,7 +321,7 @@ Three moves leave the target invariant and only speed up mixing
 
 The convergence diagnostics and the posterior summary are vectorized over
 parameters (rank normalization, split R-hat, bulk/tail ESS with FFT
-autocovariances, MCSE, the Geweke sweep), and the HTML report redraws one
+autocovariances, MCSE, the single-chain Geweke sweep), and the HTML report redraws one
 reusable figure per parameter. On a 2094-parameter fit (4 chains × 1400
 draws) this cut `convergence_report` from 22.8 s to 5.5 s, `posterior_summary`
 from 19.7 s to 3.0 s and the full report from about 97 s to about 18 s, with
@@ -1242,22 +1242,22 @@ chains (R-hat needs at least two):
 
 ```
 ✓ Convergence  (R-hat  ):   All R-hat within thresholds
-✕ Stationarity (H-W    ):   16 parameters failed  [theta_1_237, ...]
-✓ Stationarity (Geweke ):   All Geweke within thresholds
-✕ Mixing       (ESS    ):   196 parameters ESS < 400  [call fit.diagnostics()]
+✕ Mixing       (ESS    ):   196 parameters with bulk or tail ESS < 400  [call fit.diagnostics()]
 ✕ Precision    (MCSE/SD):   6 parameters MCSE/SD > 0.1
 ```
 
+With one chain, two stationarity lines (Geweke and H-W) replace the R-hat line.
+
 **Layer 2 — `fit.diagnostics()`** returns a `DiagnosticReport` (cached):
-per-parameter R-hat, bulk and tail ESS, MCSE and MCSE/SD, Geweke z and p,
-Geweke status and recommended burn-in, Heidelberger-Welch pass and discard,
-ACF of the first chain, MH acceptance rates, status (PASS/WARN/FAIL)
-and counts. It displays a short summary (headline and the `by_kind` table)
+per-parameter R-hat, bulk and tail ESS, MCSE and MCSE/SD, ACF of the first
+chain, MH acceptance rates, status (PASS/WARN/FAIL/FIXED) and counts; with
+one chain also Geweke z and p, Geweke status and recommended burn-in, and
+Heidelberger-Welch pass and discard. It displays a short summary (headline and the `by_kind` table)
 and exposes pandas tables built on access:
 
 | Table | Rows | Content |
 |---|---|---|
-| `overview` | 1 | status, chains, iterations, draws, status counts, recommended burn-in |
+| `overview` | 1 | status, chains, iterations, draws, status counts; with one chain, recommended burn-in |
 | `by_kind` | one per parameter kind | counts per status, worst R-hat, smallest ESS, largest MCSE/SD |
 | `params` | one per parameter (traits included) | `kind`, `node`, `index`, `sub` (from `parse_param_name`), every diagnostic, status |
 | `flagged` | WARN and FAIL parameters, worst first | the `params` columns plus a plain-language `reason` |
@@ -1287,26 +1287,33 @@ a 2000-row table and easy to read in their own section.
 
 ## 10.2 Status rules
 
--   **PASS** — stationary with no burn-in needed, adequate mixing.
--   **WARN** — usable but check: under-warmed (a burn-in is recommended),
-    the two stationarity tests disagree, or mixing/precision is marginal
-    (low ESS, high MCSE, R-hat slightly above 1).
--   **FAIL** — fails both stationarity tests, or R-hat exceeds its hard
-    threshold.
+-   **PASS** — no sign of a problem.
+-   **WARN** — usable but check: low bulk or tail ESS, high MCSE, or R-hat
+    slightly above 1. With one chain, also: a burn-in is recommended, or one
+    of the two stationarity tests fails.
+-   **FAIL** — R-hat exceeds its hard threshold, or the draws never change.
+    With one chain, also: both stationarity tests fail.
+-   **FIXED** — a value held constant by the model (`MCMCResult.fixed_params`:
+    trait variances fixed by the prior). It gets no diagnostics and is not
+    counted among the assessed parameters.
+
+The ACF sets no status. The ESS already sums every lag and accounts for the
+length of the run, which a cutoff at one lag does not.
 
 ## 10.3 Diagnostics by number of chains
 
 | Diagnostic | 1 chain | ≥ 2 chains | Notes |
 |----|----|----|----|
-| R-hat | undefined (raises) | primary | Rank-normalized split R-hat (Vehtari et al., 2021) |
-| Geweke | primary | supplementary | First 10% vs last 50%, spectral variances; a sweep over later starts gives the recommended burn-in |
-| Heidelberger-Welch | primary | supplementary | Cramér–von Mises on the normalized cumulative sum, progressive discard up to 50% (no half-width test) |
-| ESS bulk / tail | per chain | across chains | Rank-normalized bulk ESS; folded (|z − median|) ESS as the tail ESS |
-| MCSE, MCSE/SD | always | always | SD/√ESS |
-| ACF | always | always | Lags match the SAS PROC MCMC convention |
+| R-hat | undefined (raises) | yes | Rank-normalized split R-hat, the larger of the unfolded (location) and folded (spread) versions (Vehtari et al., 2021) |
+| Geweke | yes | not computed | First 10% vs last 50%, spectral variances; a sweep over later starts gives the recommended burn-in |
+| Heidelberger-Welch | yes | not computed | Cramér–von Mises on the normalized cumulative sum, progressive discard up to 50% (no half-width test) |
+| ESS bulk / tail | yes | yes | Split chains, with the between-chain variance (Vehtari et al., 2021). Bulk: rank-normalized draws. Tail: the smaller ESS of the indicators of the 5% and 95% quantiles |
+| MCSE, MCSE/SD | yes | yes | Error of the posterior mean: SD/√(ESS of the draws themselves, not of their ranks) |
+| ACF | yes | first chain | For information; lags match the SAS PROC MCMC convention |
 
-With one chain there is no between-chain variance, so R-hat would be 1 by
-construction; at least two chains are strongly recommended.
+Split R-hat compares the halves of every chain as well as the chains, so with
+several chains it also detects drift, which is what the two single-chain tests
+check. At least two chains are strongly recommended.
 
 ## 10.4 Thresholds (module level, user-overridable)
 
@@ -1317,17 +1324,17 @@ diagnostics.ESS_WARN       = 400      # Vehtari et al. (2021)
 diagnostics.GEWEKE_ALPHA   = 0.003    # |z| cutoff ≈ 2.97; one alpha drives every Geweke check
 diagnostics.HW_ALPHA       = 0.05     # critical values HW_CRIT (0.45), HW_CRIT_01, HW_CRIT_10
 diagnostics.MCSE_SD_WARN   = 0.10
-diagnostics.ACF_LAG50_WARN = 0.10
 ```
 
 ## 10.5 Implementation
 
 The per-parameter computations are vectorized over parameters in batches of
-256: one rank normalization (`scipy.stats.rankdata`, axis 0), split R-hat,
-FFT autocovariances (`scipy.fft` with `next_fast_len`), the initial
-monotone sequence for the ACF sum, MCSE, and the Geweke sweep (which re-tests
-only the parameters still failing). Results equal the earlier loop to
-~1e-14. The HTML report builds one matplotlib `Figure` with its own Agg
+256: rank normalization of the draws and of the folded draws
+(`scipy.stats.rankdata`, axis 0), split R-hat, FFT autocovariances
+(`scipy.fft` with `next_fast_len`), Geyer's initial monotone sequence for the
+ACF sum (shared by the ESS and Geweke), MCSE, and the Geweke sweep (which
+re-tests only the parameters still failing). `tests/test_diagnostics.py`
+checks them against values computed with ArviZ. The HTML report builds one matplotlib `Figure` with its own Agg
 canvas (pyplot untouched, so the user's backend is never changed), fixes the
 layout once, and per parameter only updates the data, the titles and the
 bars; traces longer than 800 points are drawn as a per-pixel min/max
@@ -1347,14 +1354,14 @@ difficulty with a large H-W half-width (caught by MCSE/SD).
 |----|----|
 | `rhat(chains)` | R-hat; `ValueError` for one chain |
 | `ess(chains)` | (bulk, tail) |
-| `mcse(chains)` | (MCSE, MCSE/SD) |
+| `mcse(chains)` | (MCSE of the mean, MCSE/SD) |
 | `geweke(chain, first=0.1, last=0.5)` | (z, p) |
 | `geweke_sweep(chain, alpha=0.003, ...)`, `geweke_zcrit(alpha)`, `GewekeSweepResult` | Burn-in search; cutoff |
 | `heidelberger_welch(chain, alpha=0.05, ...)` | (passed, n_discarded) |
 | `acf(chain, lags=(1, 5, 10, 50))` | {lag: value} |
 | `convergence_report(results, param_names=None, geweke_alpha=0.003)` | `DiagnosticReport` |
 | `console_summary(report)` | Layer 1 |
-| `STATUS_LEGEND` | The PASS/WARN/FAIL definitions |
+| `STATUS_LEGEND` | The PASS/WARN/FAIL/FIXED definitions |
 
 ------------------------------------------------------------------------
 

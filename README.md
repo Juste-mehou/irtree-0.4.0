@@ -56,7 +56,7 @@ nodes = [irtree.ProbitRaschNode(),   # node 1: disengagement
 fit = irtree.irtree_fit(data, spec, nodes, n_iter=2000, n_chains=4, seed=42)
 
 fit.summary()        # posterior EAP, SD, 95% intervals per parameter
-fit.diagnostics()    # R-hat, ESS, Geweke, Heidelberger–Welch
+fit.diagnostics()    # R-hat, bulk and tail ESS, MCSE
 fit.plot_trace()     # (needs matplotlib)
 fit.to_logit()       # the summary on the logistic-equivalent scale (D = 1.702)
 ```
@@ -143,7 +143,7 @@ answer, and `exit` to stop; calling `irtree.wizard()` again resumes.
 | **Priors** | Normal, LogNormal, TruncNormal, Beta, InvGamma, HalfNormal, LKJ, InverseWishart; defaults per parameter, with the θ variance fixed at 1 where slopes are free (identification) |
 | **Covariates** | person (X), item (Q), person×item (W), entering any node; missing values drawn as parameters each iteration |
 | **Sharing / correlation** | share θ, b, a, c or covariate effects across nodes; correlated θ (all dimensions or chosen blocks), correlated b or a across nodes |
-| **Diagnostics** | R-hat, ESS, MCSE, ACF, Geweke, Heidelberger–Welch; HTML report (`fit.report()`) |
+| **Diagnostics** | R-hat, ESS, MCSE, ACF (one chain: Geweke, Heidelberger–Welch); HTML report (`fit.report()`) |
 | **Model comparison** | WAIC, LOO-CV |
 | **Logit scale** | `fit.to_logit()`: probit estimates rescaled to their logistic equivalents, per parameter role |
 

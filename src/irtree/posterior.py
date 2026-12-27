@@ -587,8 +587,8 @@ def posterior_summary(
     sds   = chain.std(axis=0, ddof=1)
     q025, q50, q975 = np.percentile(chain, [2.5, 50.0, 97.5], axis=0)
     hdi_lo, hdi_hi = _hdi_cols(chain, hdi_level)
-    # n_eff: the rank-normalized bulk ESS across chains (Vehtari et al. 2021),
-    # the same number the diagnostics report.  Chains of unequal length are
+    # n_eff: the bulk ESS across chains (Vehtari et al. 2021), the same number
+    # the diagnostics report; NaN for a value that never changes.  Chains of unequal length are
     # aligned on their last S_min draws.
     res_list = results if isinstance(results, list) else [results]
     if len(res_list) == 1:
@@ -597,7 +597,8 @@ def posterior_summary(
         per = [np.asarray(r.chain, dtype=np.float64) for r in res_list]
         s_min = min(c.shape[0] for c in per)
         chains_3d = np.stack([c[c.shape[0] - s_min:] for c in per], axis=1)
-    n_eff = _batch_diagnostics(chains_3d, want_rhat=False, want_tail=False)["ess_bulk"]
+    n_eff = _batch_diagnostics(chains_3d, want_rhat=False, want_tail=False,
+                               want_mcse=False)["ess_bulk"]
 
     return {
         name: PosteriorSummary(
