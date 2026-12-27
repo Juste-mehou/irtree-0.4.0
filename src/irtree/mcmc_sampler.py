@@ -248,6 +248,9 @@ class MCMCResult:
     frozen_at : dict[str, int]
         Freeze iteration of each MH block.  In evidence mode, a value equal
         to the cap means the block never met the stability test.
+    fixed_params : tuple[str, ...]
+        Columns of ``chain`` that are not estimated: the trait variances that
+        the prior fixes (by default 1 where all nodes have discriminations).
     """
     chain:               np.ndarray
     param_names:         list[str]
@@ -268,6 +271,8 @@ class MCMCResult:
     #: satisfied the stability test — a flag that the run was too short or that
     #: block mixes badly.
     frozen_at:           dict[str, int] = field(default_factory=dict)
+    #: Columns of ``chain`` that hold a value fixed by the model.
+    fixed_params:        tuple[str, ...] = ()
 
 
 @dataclass
@@ -5056,6 +5061,12 @@ def run_chain(
     # (degenerate); fall back to n_warmup_eff so the field is always meaningful.
     effective_warmup = keep_start if keep_start is not None else n_warmup_eff
 
+    # Trait variances that never change: fixed by the prior, and not on the
+    # diagonal of an inverse-Wishart covariance, which is drawn.
+    drawn = {d_ for b_ in _th_blocks for d_ in b_} if using_invwishart_theta else set()
+    fixed_params = tuple(param_names[offsets[f"sigma2_{d}"][0]] for d in range(D)
+                         if sigma2_prior_type[d] == "fixed" and d not in drawn)
+
     return MCMCResult(
         chain=chain[:stored_idx],
         param_names=param_names,
@@ -5068,6 +5079,7 @@ def run_chain(
         warmup_mode=warmup_mode,
         effective_warmup=int(effective_warmup),
         frozen_at=frozen_at,
+        fixed_params=fixed_params,
     )
 
 

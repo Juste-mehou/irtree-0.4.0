@@ -22,7 +22,7 @@ Quick start
     fit   = irtree.irtree_fit(data, spec, nodes, n_iter=2000, n_chains=4, seed=42)
 
     fit.summary()          # posterior summaries
-    fit.diagnostics()      # R-hat, ESS, Geweke, Heidelberger-Welch
+    fit.diagnostics()      # R-hat, bulk and tail ESS, MCSE
 
 The public API is re-exported here for convenience; every name is also available
 from its defining submodule (e.g. ``irtree.node_models.ProbitRaschNode``).

@@ -1045,6 +1045,12 @@ def _model_summary_html(fit: IRTreeFit) -> str:
     return html
 
 
+def _worst(values: dict, pick) -> float:
+    """pick (min or max) of the values that exist; NaN if there are none."""
+    v = [x for x in values.values() if x == x]
+    return pick(v) if v else float("nan")
+
+
 def _convergence_html(rep) -> str:
     color_class = {"PASS": "verdict-pass",
                    "WARN": "verdict-warn",
@@ -1055,7 +1061,8 @@ def _convergence_html(rep) -> str:
     lines = [
         f'<p class="{color_class}">Overall (advisory): {rep.summary_status}</p>',
         f"<p><b>{rep.n_pass} PASS</b> · <b>{rep.n_warn} WARN</b> · "
-        f"<b>{rep.n_fail} FAIL</b> (of {n_tot} parameters)</p>",
+        f"<b>{rep.n_fail} FAIL</b> (of {n_tot} estimated parameters"
+        + (f"; {rep.n_fixed} more fixed by the model" if rep.n_fixed else "") + ")</p>",
         f"<p>{rep.n_chains} chain(s) × {rep.n_iter} iterations, "
         f"{rep.n_samples} stored samples per chain.</p>",
     ]
@@ -1072,10 +1079,9 @@ def _convergence_html(rep) -> str:
             f"discarding: inspect these.</p>")
 
     if rep.n_chains > 1:
-        rhat_max = (max(rep.rhat_values.values()) if rep.rhat_values else float("nan"))
-        lines.append(f"<p>Max R-hat: {rhat_max:.4f}</p>")
-    ess_min = (min(rep.ess_bulk.values()) if rep.ess_bulk else float("nan"))
-    lines.append(f"<p>Min ESS (bulk): {ess_min:.0f}</p>")
+        lines.append(f"<p>Max R-hat: {_worst(rep.rhat_values, max):.4f}</p>")
+    for label, vals in (("bulk", rep.ess_bulk), ("tail", rep.ess_tail)):
+        lines.append(f"<p>Min ESS ({label}): {_worst(vals, min):.0f}</p>")
 
     # flagged: just the count (per-parameter detail is section 4)
     n_flagged = len(rep.flagged_params)
@@ -1106,39 +1112,32 @@ def _posterior_table_html(summ: dict) -> str:
 
 
 def _diagnostic_table_html(rep) -> str:
-    html = ("<table>"
-            "<tr><th>Parameter</th>"
-            + ("<th>R-hat</th>" if rep.n_chains > 1 else "")
-            + "<th>ESS bulk</th><th>ESS tail</th>"
-            "<th>MCSE/SD</th><th>Geweke z</th>"
-            "<th>HW pass</th><th>ACF lag50</th>"
-            "<th>Status</th></tr>\n")
+    one = rep.n_chains == 1
+    nan = float("nan")
 
+    def cell(v, fmt):                                   # "–": not available
+        return f"<td>{v:{fmt}}</td>" if v == v else "<td>–</td>"
+
+    html = ("<table><tr><th>Parameter</th>"
+            + ("" if one else "<th>R-hat</th>")
+            + "<th>ESS bulk</th><th>ESS tail</th><th>MCSE/SD</th>"
+            + ("<th>Geweke z</th><th>HW pass</th>" if one else "")
+            + "<th>ACF lag50</th><th>Status</th></tr>\n")
     for name in rep.param_names:
         status = rep.status.get(name, "PASS")
         css    = {"PASS": "pass", "WARN": "warn", "FAIL": "fail"}.get(status, "")
-        rhat_s = ""
-        if rep.n_chains > 1:
-            rv = rep.rhat_values.get(name, float("nan"))
-            rhat_s = f"<td>{rv:.4f}</td>"
-
-        ess_b  = rep.ess_bulk.get(name, float("nan"))
-        ess_t  = rep.ess_tail.get(name, float("nan"))
-        mcse   = rep.mcse_sd_values.get(name, float("nan"))
-        gew_z  = rep.geweke_z.get(name, float("nan"))
-        hw_p   = rep.hw_passed.get(name, True)
-        acf50  = rep.acf_values.get(name, {}).get(50, float("nan"))
-
-        hw_s = "✓" if hw_p else "✗"
-        html += (f"<tr class=\"{css}\"><td>{name}</td>"
-                 + rhat_s
-                 + f"<td>{ess_b:.0f}</td><td>{ess_t:.0f}</td>"
-                 f"<td>{mcse:.3f}</td><td>{gew_z:.2f}</td>"
-                 f"<td>{hw_s}</td>"
-                 f"<td>{acf50:.3f}</td>"
-                 f"<td class=\"{css}\">{status}</td></tr>\n")
-    html += "</table>"
-    return html
+        html += f"<tr class=\"{css}\"><td>{name}</td>"
+        if not one:
+            html += cell(rep.rhat_values.get(name, nan), ".4f")
+        html += (cell(rep.ess_bulk.get(name, nan), ".0f")
+                 + cell(rep.ess_tail.get(name, nan), ".0f")
+                 + cell(rep.mcse_sd_values.get(name, nan), ".3f"))
+        if one:
+            hw = {True: "✓", False: "✗"}.get(rep.hw_passed.get(name), "–")
+            html += cell(rep.geweke_z.get(name, nan), ".2f") + f"<td>{hw}</td>"
+        html += (cell(rep.acf_values.get(name, {}).get(50, nan), ".3f")
+                 + f"<td class=\"{css}\">{status}</td></tr>\n")
+    return html + "</table>"
 
 
 class _TraceAcfFigure:
@@ -1272,11 +1271,9 @@ def _flagged_section_html(fit: IRTreeFit, rep) -> str:
 def _build_reason_text(name: str, rep) -> str:
     """Build a full per-indicator readout for a flagged parameter.
 
-    Reports ALL five indicators (Geweke sweep, Heidelberger-Welch, R-hat, ESS,
-    MCSE/SD), each with its value AND a plain interpretation — not only the
-    failing one. Seeing the passing indicators is the point: a parameter flagged
-    by H-W alone, whose Geweke passes and precision is fine, is a very different
-    situation from one where everything is bad, and the reader needs both.
+    Reports every indicator with its value and a plain interpretation, not only
+    the failing one: with one chain, Geweke, Heidelberger-Welch, ESS and MCSE/SD;
+    with several, R-hat, ESS and MCSE/SD.
     Returns an HTML <ul> of <li> lines (one per indicator).
     """
     from irtree.diagnostics import (
@@ -1285,44 +1282,49 @@ def _build_reason_text(name: str, rep) -> str:
         RHAT_FAIL,
         RHAT_WARN,
     )
+    if np.isnan(rep.ess_bulk.get(name, 0.0)):
+        return ("<ul><li>FAIL | the draws never change, so R-hat, ESS and MCSE do not "
+                "exist. Every proposal was rejected, or the starting value cannot "
+                "be left.</li></ul>")
     lines = []
 
-    # --- Geweke (three-way sweep) ---
-    gstat = rep.geweke_status.get(name, "converged")
-    gz = rep.geweke_z.get(name, 0.0)
-    gk = rep.geweke_burnin.get(name)
-    if gstat == "converged":
-        lines.append(f"<b>Geweke</b>: PASS | stationary (z = {gz:.2f}), no burn-in needed.")
-    elif gstat == "converged_after_burnin":
-        pct = int(round(100 * gk)) if gk is not None else 0
-        lines.append(
-            f"<b>Geweke</b>: WARN | flagged at full length (z = {gz:.2f}) but "
-            f"stationary after discarding the first ~{pct}%. The chain is fine; "
-            f"it was under-warmed.")
-    else:  # not_converged
-        lines.append(
-            f"<b>Geweke</b>: FAIL | never stationary across the discard sweep "
-            f"(z = {gz:.2f}). The mean keeps drifting.")
+    if rep.n_chains == 1:
+        # --- Geweke (three-way sweep) ---
+        gstat = rep.geweke_status.get(name, "converged")
+        gz = rep.geweke_z.get(name, 0.0)
+        gk = rep.geweke_burnin.get(name)
+        if gstat == "converged":
+            lines.append(f"<b>Geweke</b>: PASS | stationary (z = {gz:.2f}), no burn-in needed.")
+        elif gstat == "converged_after_burnin":
+            pct = int(round(100 * gk)) if gk is not None else 0
+            lines.append(
+                f"<b>Geweke</b>: WARN | flagged at full length (z = {gz:.2f}) but "
+                f"stationary after discarding the first ~{pct}%. The chain is fine; "
+                f"it was under-warmed.")
+        else:  # not_converged
+            lines.append(
+                f"<b>Geweke</b>: FAIL | never stationary across the discard sweep "
+                f"(z = {gz:.2f}). The mean keeps drifting.")
 
-    # --- Heidelberger-Welch ---
-    hw = rep.hw_passed.get(name, True)
-    if hw:
-        lines.append("<b>Heidelberger-Welch</b>: PASS | the partial-sum process is "
-                     "consistent with a stationary distribution.")
-    else:
-        n_disc = rep.hw_n_discarded.get(name)
-        disc_s = ("even after discarding up to 50%"
-                  if n_disc is None else f"after discarding {n_disc} samples")
-        lines.append(f"<b>Heidelberger-Welch</b>: FAIL | non-stationary {disc_s} "
-                     "(the whole distribution, not just the mean, is still drifting).")
+        # --- Heidelberger-Welch ---
+        hw = rep.hw_passed.get(name, True)
+        if hw:
+            lines.append("<b>Heidelberger-Welch</b>: PASS | the partial-sum process is "
+                         "consistent with a stationary distribution.")
+        else:
+            n_disc = rep.hw_n_discarded.get(name)
+            disc_s = ("even after discarding up to 50%"
+                      if n_disc is None else f"after discarding {n_disc} samples")
+            lines.append(f"<b>Heidelberger-Welch</b>: FAIL | non-stationary {disc_s} "
+                         "(the whole distribution, not just the mean, is still drifting).")
 
-    # --- the both-tests rule, stated inline for this parameter ---
-    geweke_ok = (gstat != "not_converged")
-    if (not geweke_ok) and (not hw):
-        lines.append("<em>Both stationarity tests reject → this is a hard FAIL.</em>")
-    elif (not geweke_ok) or (not hw):
-        lines.append("<em>One stationarity test passes, the other flags → WARN "
-                     "(the tests detect different kinds of drift).</em>")
+        # --- the both-tests rule, stated inline for this parameter ---
+        geweke_ok = (gstat != "not_converged")
+        if (not geweke_ok) and (not hw):
+            lines.append("<em>Both stationarity tests reject → this is a hard FAIL.</em>")
+        elif (not geweke_ok) or (not hw):
+            lines.append("<em>One stationarity test passes, the other flags → WARN "
+                         "(the tests detect different kinds of drift).</em>")
 
     # --- R-hat (multi-chain only) ---
     rv = rep.rhat_values.get(name)
@@ -1335,17 +1337,19 @@ def _build_reason_text(name: str, rep) -> str:
             lines.append(f"<b>R-hat</b>: WARN | {rv:.3f} > {RHAT_WARN}. Chains mix "
                          "slowly; consider more iterations.")
         else:
-            lines.append(f"<b>R-hat</b>: PASS | {rv:.3f} (chains agree).")
+            lines.append(f"<b>R-hat</b>: PASS | {rv:.3f} (chains agree in location and spread).")
     else:
-        lines.append("<b>R-hat</b>: n/a (single chain).")
+        lines.append("<b>R-hat</b>: not available with one chain.")
 
-    # --- ESS (bulk) ---
-    ess_b = rep.ess_bulk.get(name, float("inf"))
-    if ess_b < ESS_WARN:
-        lines.append(f"<b>ESS (bulk)</b>: WARN | {ess_b:.0f} < {ESS_WARN}. High "
-                     "autocorrelation; few effective draws. Run longer or thin.")
-    else:
-        lines.append(f"<b>ESS (bulk)</b>: PASS | {ess_b:.0f} effective draws.")
+    # --- ESS (bulk and tail) ---
+    for label, vals, what in (("bulk", rep.ess_bulk, "the center"),
+                              ("tail", rep.ess_tail, "the 5% and 95% points")):
+        v = vals.get(name, float("nan"))
+        if v < ESS_WARN:
+            lines.append(f"<b>ESS ({label})</b>: WARN | {v:.0f} < {ESS_WARN}. Few "
+                         f"effective draws for {what} of the posterior. Run longer.")
+        elif v == v:
+            lines.append(f"<b>ESS ({label})</b>: PASS | {v:.0f} effective draws.")
 
     # --- MCSE / SD (precision) ---
     mcse = rep.mcse_sd_values.get(name, 0.0)

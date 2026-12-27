@@ -17,10 +17,10 @@ full report object.
 
 DIAGNOSTIC DISPATCH BY n_chains
 ================================
-  n_chains = 1: Geweke (primary stationarity), H-W (step B), ESS, MCSE, ACF.
+  n_chains = 1: Geweke and Heidelberger-Welch (stationarity), ESS, MCSE, ACF.
                 R-hat raises ValueError.
-  n_chains > 1: R-hat (primary), Geweke (supplementary), ESS, MCSE, ACF.
-
+  n_chains > 1: R-hat, ESS, MCSE, ACF.  Geweke and Heidelberger-Welch are not
+                computed: split R-hat checks every chain for drift.
 
 THRESHOLDS (module-level, user-overridable)
 ===========================================
@@ -33,18 +33,19 @@ THRESHOLDS (module-level, user-overridable)
   HW_CRIT(_01, _10)       empirical critical values of the Bartlett-normalized
                           CvM statistic for alpha = 0.05 (0.01, 0.10)
   MCSE_SD_WARN   = 0.10   warn when MCSE/SD > this
-  ACF_LAG50_WARN = 0.10   warn when |ACF(lag=50)| > this
+
+The ACF is reported but sets no status: the ESS already sums every lag.
 
 Override at the module level:  ``import irtree.diagnostics as diag``
 then ``diag.ESS_WARN = 200``.
 
 IMPLEMENTATIONS
 ===============
-rhat          — Vehtari et al. (2021) rank-normalized split-R-hat.
-ess           — Vehtari et al. (2021) bulk ESS via rank transformation and the
-                initial monotone sequence estimator of the ACF sum, plus a
-                folded ESS (|z - median|) reported as the tail ESS.
-mcse          — MCSE = SD / sqrt(ESS);  MCSE/SD = 1 / sqrt(ESS).
+rhat          — rank-normalized split R-hat, the larger of the unfolded and
+                the folded version (Vehtari et al. 2021).
+ess           — bulk and tail ESS (Vehtari et al. 2021), with the initial
+                monotone sequence estimator of the ACF sum (Geyer 1992).
+mcse          — MCSE of the mean = SD / sqrt(ESS of the mean).
 geweke        — First 10% vs last 50% z-test (Geweke 1992).
 geweke_zcrit  — |z| cutoff for a two-sided significance level.
 geweke_sweep  — Geweke z over successively later starting points.
@@ -59,6 +60,9 @@ REFERENCES
 Vehtari, A., Gelman, A., Simpson, D., Carpenter, B., & Bürkner, P.-C. (2021).
     Rank-normalization, folding, and localization: An improved R̂ for assessing
     convergence of MCMC. Bayesian Analysis, 16, 667–718.
+
+Geyer, C.J. (1992). Practical Markov chain Monte Carlo. Statistical Science,
+    7, 473–483.
 
 Geweke, J. (1992). Evaluating the accuracy of sampling-based approaches to
     calculating posterior moments. In J.M. Bernardo et al. (Eds.), Bayesian
@@ -95,7 +99,6 @@ GEWEKE_ALPHA:   float = 0.003   # default Geweke significance (|z|>~2.97).
                                 # Larger alpha -> smaller cutoff -> rejects more
                                 # readily -> fewer parameters pass. User-overridable.
 MCSE_SD_WARN:   float = 0.10
-ACF_LAG50_WARN: float = 0.10
 HW_ALPHA:       float = 0.05   # Heidelberger-Welch significance level
 # Critical values for the Bartlett-kernel normalized CvM statistic.
 # These are EMPIRICAL values calibrated for our Bartlett-S(0) normalization,
@@ -133,7 +136,7 @@ def _as_chains(chains) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------
-# Batched core: rank normalization, IMS ESS, R-hat and MCSE for many
+# Batched core: rank normalization, ESS, R-hat and MCSE for many
 # parameters at once.  The scalar functions (rhat, ess, mcse) call these with
 # a single parameter, so the report and the scalar API give identical numbers.
 # ---------------------------------------------------------------------------
@@ -148,80 +151,126 @@ def _rank_normalize_cols(flat: np.ndarray) -> np.ndarray:
     return _ndtri((ranks - 3.0 / 8.0) / (n + 1.0 / 4.0))
 
 
-def _ims_sums(z: np.ndarray) -> np.ndarray:
-    """IMS autocorrelation sums for every chain and parameter of z [S, C, d].
+def _split(x: np.ndarray) -> np.ndarray:
+    """Cut every chain of x [S, C, d] into halves -> [S//2, 2C, d].
 
-    Same estimator as the scalar version: autocorrelations from the biased
-    autocovariance; sum the pairs rho_t + rho_{t+1} for t = 1, 3, 5, ...
-    (t < S//2 - 1), stopping before the first negative pair.  Autocovariances
-    come from one zero-padded FFT along the draw axis (O(S log S)).
+    An odd S drops the middle draw.  With halves, a chain that drifts disagrees
+    with itself, so R-hat and the ESS detect the drift.
     """
-    S = z.shape[0]
-    zm = z - z.mean(axis=0, keepdims=True)
-    var0 = np.einsum("scd,scd->cd", zm, zm) / S                    # [C, d]
+    h = x.shape[0] // 2
+    return np.concatenate([x[:h], x[x.shape[0] - h:]], axis=1)
+
+
+def _act_cols(x: np.ndarray) -> np.ndarray:
+    """Integrated autocorrelation time 1 + 2 * sum(rho_t), per parameter.
+
+    x is [S, C, d].  The autocorrelations combine the chains as in Vehtari et
+    al. (2021, eq. 10): rho_t = 1 - (W - mean_c acov_t) / var_plus, where
+    var_plus contains the variance between the chain means.  Chains that
+    disagree therefore keep rho_t high at every lag.
+
+    The sum follows Geyer (1992): pairs rho_2k + rho_2k+1, kept until the first
+    negative pair (initial positive sequence) and never allowed to increase
+    (initial monotone sequence).  The result is at least 1 / log10(S * C), so
+    antithetic chains can have ESS > N but not an unbounded one.  NaN where
+    every draw is equal.
+    """
+    S, C, d = x.shape
+    if S < 4:
+        return np.full(d, np.nan)
+    means = x.mean(axis=0)
+    xm = x - means
     nfft = _next_fast_len(2 * S - 1)
-    f = _rfft(zm, n=nfft, axis=0)
-    acov = _irfft(f * np.conj(f), n=nfft, axis=0)[:S]              # [S, C, d], lag-sums
+    f = _rfft(xm, n=nfft, axis=0)
+    # biased autocovariances (denominator S), averaged over chains: [S, d]
+    acov = _irfft((f * np.conj(f)).real.mean(axis=1), n=nfft, axis=0)[:S] / S
+    between = means.var(axis=0, ddof=1) if C > 1 else np.zeros(d)
+    var_plus = acov[0] + between
     with np.errstate(invalid="ignore", divide="ignore"):
-        rho = acov / acov[0]
-    max_lag = min(S // 2, S - 1)
-    t = np.arange(1, max_lag - 1, 2)
-    if t.size == 0:
-        out = np.zeros(var0.shape)
-    else:
-        pairs = rho[t] + rho[t + 1]                                 # [J, C, d]
-        neg = pairs < 0
-        keep = ~np.logical_or.accumulate(neg, axis=0)               # before first negative
-        out = np.where(keep, pairs, 0.0).sum(axis=0)
-    return np.where(var0 < 1e-14, 0.0, out)
+        rho = 1.0 - (acov[0] * S / (S - 1) - acov) / var_plus
+    rho[0] = 1.0
+    K = (S - 1) // 2                                    # number of whole pairs
+    even, pairs = rho[0:2 * K:2], rho[0:2 * K:2] + rho[1:2 * K:2]
+    neg = pairs < 0
+    neg[0] = False                                      # rho_0 + rho_1 is always kept
+    stop = np.where(neg.any(axis=0), neg.argmax(axis=0), K - 1)
+    stop = np.maximum(stop, 1) if K > 1 else np.ones(d, dtype=int)
+    keep = np.arange(K)[:, None] < stop
+    mono = np.minimum.accumulate(pairs, axis=0)
+    tau = -1.0 + 2.0 * np.where(keep, mono, 0.0).sum(axis=0)
+    if K > 1:                                           # first half of the pair left out
+        tau += np.maximum(even[stop, np.arange(d)], 0.0)
+    tau = np.maximum(tau, 1.0 / np.log10(S * C))
+    constant = (x == x[:1, :1]).all(axis=(0, 1))
+    return np.where(constant, np.nan, tau)
 
 
-def _ess_cols(z: np.ndarray) -> np.ndarray:
-    """ESS = N / (1 + 2 mean_c IMS_c), clipped to [1, N], for z [S, C, d]."""
-    S, C = z.shape[:2]
-    N = S * C
-    tau = _ims_sums(z).mean(axis=0)
-    return np.clip(N / (1.0 + 2.0 * tau), 1.0, N)
+def _ess_split(xs: np.ndarray) -> np.ndarray:
+    """ESS = N / tau of the mean of xs [S, C, d] (chains already split)."""
+    return xs.shape[0] * xs.shape[1] / _act_cols(xs)
 
 
-def _batch_diagnostics(chains_3d: np.ndarray, want_rhat: bool = True, want_tail: bool = True):
-    """R-hat, bulk ESS, folded ESS, MCSE and MCSE/SD for chains_3d [S, C, d].
+def _rhat_split(xs: np.ndarray) -> np.ndarray:
+    """Split R-hat of xs [S, C, d] (chains already split).
 
-    Returns a dict of length-d arrays ('rhat' is None when C < 2 or not
-    requested; 'ess_tail' is None when want_tail is False).  Processes the
+    Infinite when no chain moves but the chains differ; NaN when every draw is
+    equal.
+    """
+    S = xs.shape[0]
+    W = xs.var(axis=0, ddof=1).mean(axis=0)
+    B_S = xs.mean(axis=0).var(axis=0, ddof=1)
+    still = (xs == xs[:1]).all(axis=(0, 1))             # exact: no rounding of W
+    with np.errstate(invalid="ignore", divide="ignore"):
+        r = np.sqrt((S - 1) / S + B_S / W)
+    same = (xs == xs[:1, :1]).all(axis=(0, 1))
+    return np.where(same, np.nan, np.where(still, np.inf, r))
+
+
+def _batch_diagnostics(chains_3d: np.ndarray, want_rhat: bool = True, want_tail: bool = True,
+                       want_mcse: bool = True):
+    """R-hat, bulk ESS, tail ESS, MCSE and MCSE/SD for chains_3d [S, C, d].
+
+    Returns a dict of length-d arrays; 'rhat' is None when C < 2, and an entry
+    that is not requested is None.  All follow Vehtari et al. (2021) and use
+    split chains:
+
+    - rhat     : the larger of the R-hat of the rank-normalized draws (do the
+                 chains agree in location?) and of the rank-normalized folded
+                 draws |x - median| (do they agree in spread?).
+    - ess_bulk : ESS of the rank-normalized draws.
+    - ess_tail : the smaller ESS of the two indicators x <= q05 and x <= q95.
+    - mcse     : SD / sqrt(ESS of the draws themselves), the error of the mean.
+
+    A parameter whose draws are all equal gets NaN everywhere.  Processes the
     parameters in blocks of _BATCH columns.
     """
     arr = np.asarray(chains_3d, dtype=np.float64)
     S, C, d = arr.shape
-    out = {k: np.empty(d) for k in ("ess_bulk", "ess_tail", "mcse", "mcse_sd")}
-    if not want_tail:
-        out["ess_tail"] = None
     do_rhat = want_rhat and C >= 2
-    out["rhat"] = np.empty(d) if do_rhat else None
+    wanted = {"ess_bulk": True, "ess_tail": want_tail, "mcse": want_mcse,
+              "mcse_sd": want_mcse, "rhat": do_rhat}
+    out = {k: (np.empty(d) if w else None) for k, w in wanted.items()}
     for lo in range(0, d, _BATCH):
-        blk = arr[:, :, lo:lo + _BATCH]
+        sl = slice(lo, lo + _BATCH)
+        blk = arr[:, :, sl]
         k = blk.shape[2]
-        flat = blk.reshape(S * C, k)                     # row s*C + c, as ravel() of [S, C]
-        z_flat = _rank_normalize_cols(flat)
-        z = z_flat.reshape(S, C, k)
-        bulk = _ess_cols(z)
-        out["ess_bulk"][lo:lo + k] = bulk
+        xs = _split(blk)
+        shape = xs.shape
+        z = _rank_normalize_cols(xs.reshape(-1, k)).reshape(shape)
+        out["ess_bulk"][sl] = _ess_split(z)
         if want_tail:
-            med = np.median(z_flat, axis=0)
-            z_tail = _rank_normalize_cols(np.abs(z_flat - med)).reshape(S, C, k)
-            out["ess_tail"][lo:lo + k] = _ess_cols(z_tail)
-        sd = flat.std(axis=0)
-        out["mcse"][lo:lo + k] = sd / np.sqrt(np.maximum(bulk, 1.0))
-        out["mcse_sd"][lo:lo + k] = 1.0 / np.sqrt(np.maximum(bulk, 1.0))
+            q = np.quantile(blk.reshape(-1, k), [0.05, 0.95], axis=0)
+            lower, upper = (_ess_split((xs <= qi).astype(np.float64)) for qi in q)
+            # fmin: at a discrete parameter one indicator can be constant (NaN)
+            out["ess_tail"][sl] = np.fmin(lower, upper)
+        if want_mcse:
+            ess_mean = _ess_split(xs)
+            out["mcse"][sl] = blk.reshape(-1, k).std(axis=0, ddof=1) / np.sqrt(ess_mean)
+            out["mcse_sd"][sl] = 1.0 / np.sqrt(ess_mean)
         if do_rhat:
-            S2 = S // 2
-            zs = np.concatenate([z[:S2], z[S2:2 * S2]], axis=1)    # [S2, 2C, k]
-            W = zs.var(axis=0, ddof=1).mean(axis=0)
-            B_S = zs.mean(axis=0).var(axis=0, ddof=1)
-            var_hat = (S2 - 1) / S2 * W + B_S
-            with np.errstate(invalid="ignore", divide="ignore"):
-                r = np.sqrt(var_hat / W)
-            out["rhat"][lo:lo + k] = np.where(W < 1e-14, 1.0, r)
+            folded = np.abs(xs - np.median(xs.reshape(-1, k), axis=0))
+            zf = _rank_normalize_cols(folded.reshape(-1, k)).reshape(shape)
+            out["rhat"][sl] = np.fmax(_rhat_split(z), _rhat_split(zf))
     return out
 
 
@@ -240,11 +289,15 @@ def rhat(chains) -> float:
     single chain — the between-chain variance that forms the numerator
     does not exist.
 
-    Algorithm (Vehtari 2021 §4.3):
-      1. Collect all S × C values and rank-normalize: z_i = Φ^{-1}(...)
-      2. Reshape z to [S, C] and split each chain in half → [S//2, 2C]
-      3. Compute Gelman-Rubin var_hat and W on the split, rank-normalized chains
-      4. R-hat = sqrt(var_hat / W)
+    Algorithm (Vehtari et al. 2021):
+      1. Split each chain in half → [S//2, 2C]
+      2. Rank-normalize the draws and compute R-hat = sqrt(var_hat / W): do the
+         chains agree in location?
+      3. Do the same for the folded draws |x - median|: do they agree in spread?
+      4. Return the larger of the two
+
+    Chains that are stuck at different values give infinity; draws that are all
+    equal give NaN.
 
     Parameters
     ----------
@@ -281,20 +334,17 @@ def rhat(chains) -> float:
 
 
 def ess(chains) -> tuple[float, float]:
-    """Bulk ESS (Vehtari et al. 2021) and a folded ("tail") ESS.
+    """Bulk ESS and tail ESS (Vehtari et al. 2021).
 
-    Returns two effective sample size estimates:
-      - **Bulk ESS**: quantifies mixing in the center of the distribution.
-        Computed on rank-normalized chains using the IMS ACF estimator, as
-        in Vehtari et al. (2021).
-      - **Tail (folded) ESS**: the ESS of the folded, rank-normalized draws
-        |z_i - median(z)|, which measures how well the SPREAD mixes.  This
-        is the folding Vehtari et al. use for their folded R-hat; it is not
-        their tail-ESS, which is the minimum ESS of the indicators of the
-        5% and 95% quantiles.
+    Both use split chains and, with several chains, the variance between them,
+    so chains that disagree have a low ESS.
 
-    For a single chain (C=1), between-chain variance is absent; ESS is
-    computed from within-chain autocorrelation only.
+      - **Bulk ESS**: ESS of the rank-normalized draws.  How well the chains
+        explore the center of the distribution.
+      - **Tail ESS**: the smaller ESS of the indicators x <= q05 and x <= q95.
+        How precise the limits of the 90% interval are.
+
+    Both are NaN when every draw is equal.
 
     Parameters
     ----------
@@ -305,15 +355,18 @@ def ess(chains) -> tuple[float, float]:
     (ess_bulk, ess_tail) : tuple[float, float]
     """
     arr = _as_chains(chains)
-    out = _batch_diagnostics(arr[:, :, None], want_rhat=False)
+    out = _batch_diagnostics(arr[:, :, None], want_rhat=False, want_mcse=False)
     return float(out["ess_bulk"][0]), float(out["ess_tail"][0])
 
 
 def mcse(chains) -> tuple[float, float]:
-    """Monte Carlo Standard Error and MCSE/SD ratio.
+    """Monte Carlo standard error of the posterior mean, and MCSE/SD.
 
-    MCSE = SD / sqrt(ESS_bulk)
-    MCSE/SD = 1 / sqrt(ESS_bulk)
+    MCSE = SD / sqrt(ESS of the mean)
+    MCSE/SD = 1 / sqrt(ESS of the mean)
+
+    The ESS of the mean is computed on the draws themselves.  The bulk ESS uses
+    ranks, so it differs for a skewed parameter.
 
     The MCSE/SD ratio is scale-free and directly answers: "what fraction
     of the posterior standard deviation is attributable to Monte Carlo
@@ -344,8 +397,8 @@ def geweke(chain, first: float = 0.1, last: float = 0.5) -> tuple[float, float]:
         var(mean) = S(0) / n_segment
 
     where S(0) is the spectral density at frequency zero, estimated
-    as ``variance * (1 + 2 * IMS_ACF_sum)`` (the sum of autocorrelations
-    truncated by the initial monotone sequence, as in the ESS).
+    as ``variance * (1 + 2 * sum of autocorrelations)``, with the initial
+    monotone sequence of Geyer (1992), as in the ESS.
 
     A large |z| (beyond geweke_zcrit(GEWEKE_ALPHA) ≈ 2.97, p < 0.003)
     suggests the chain is non-stationary — typically insufficient warmup
@@ -387,9 +440,9 @@ def _geweke_cols(X: np.ndarray, first: float = 0.1, last: float = 0.5):
     """Geweke z and two-sided p for every column of X [S, d] (one chain each).
 
     Same statistic as geweke(): segment means compared with variances
-    S(0)/n, S(0) = var * (1 + 2 * IMS sum); a segment with variance below
-    1e-14 or fewer than 4 draws uses var / n; denominator below 1e-14 gives
-    z = 0, p = 1.
+    S(0)/n, S(0) = var * (1 + 2 * sum of autocorrelations), with the sum of
+    the ESS (_act_cols); a constant segment or one with fewer than 4 draws uses
+    var / n; denominator below 1e-14 gives z = 0, p = 1.
     """
     S = X.shape[0]
     n1 = max(1, int(S * first))
@@ -400,8 +453,8 @@ def _geweke_cols(X: np.ndarray, first: float = 0.1, last: float = 0.5):
         var = seg.var(axis=0, ddof=1) if n > 1 else np.full(seg.shape[1], np.nan)
         if n < 4:
             return var / n
-        tau = _ims_sums(seg[:, None, :])[0]
-        return np.where(var < 1e-14, var / n, var * (1.0 + 2.0 * tau) / n)
+        tau = _act_cols(seg[:, None, :])
+        return np.where(np.isnan(tau), var, var * tau) / n
 
     seg1, seg2 = X[:n1], X[S - n2:]
     denom = np.sqrt(_spectral_var(seg1) + _spectral_var(seg2))
@@ -459,13 +512,13 @@ def _geweke_sweep_cols(X: np.ndarray, alpha: float = 0.003, first: float = 0.1,
 # ---------------------------------------------------------------------------
 
 STATUS_LEGEND_LINES = (
-    "PASS (converged): stationary with no burn-in needed, adequate mixing.",
-    "WARN (usable, but check): at worst under-warmed (a recommended burn-in is "
-    "given), OR the two stationarity tests (Geweke & Heidelberger-Welch) disagree (one passes, one flags), OR "
-    "mixing/precision is marginal (low ESS, high MCSE, R-hat slightly > 1).",
-    "FAIL (did not converge): fails BOTH stationarity tests (Geweke & "
-    "Heidelberger-Welch), or R-hat exceeds its hard threshold. A parameter that "
-    "passes EITHER stationarity test is a WARN, not a FAIL.",
+    "PASS: no sign of a problem.",
+    "WARN (usable, but check): low ESS, high MCSE or R-hat slightly > 1. With one "
+    "chain, also: a burn-in is recommended, or one of the two stationarity tests "
+    "(Geweke, Heidelberger-Welch) fails.",
+    "FAIL (did not converge): R-hat exceeds its hard threshold, or the draws never "
+    "change. With one chain, also: both stationarity tests fail.",
+    "FIXED: held at a value by the model, not estimated; no diagnostics.",
 )
 
 STATUS_LEGEND = "\n".join(STATUS_LEGEND_LINES)
@@ -847,9 +900,10 @@ class DiagnosticReport:
     -------------------------------------------
     overview  : one row: status, chains, iterations, draws, counts, burn-in.
     params    : one row per parameter (traits included): kind, node, index,
-                sub, rhat, ess_bulk, ess_tail, mcse, mcse_sd, geweke_z,
-                geweke_p, geweke_status, geweke_burnin, hw_passed,
-                hw_n_discarded, acf_1, acf_5, acf_10, acf_50, status.
+                sub, rhat, ess_bulk, ess_tail, mcse, mcse_sd, acf_1, acf_5,
+                acf_10, acf_50, status.  With one chain also geweke_z,
+                geweke_p, geweke_status, geweke_burnin, hw_passed and
+                hw_n_discarded.
     flagged   : the WARN / FAIL rows of ``params`` with a ``reason`` column.
     by_kind   : one row per parameter kind: counts and worst values.
     sampler   : one row per MH block and chain: acceptance rate, frozen_at.
@@ -863,19 +917,21 @@ class DiagnosticReport:
     ess_bulk : dict[str, float]
         Bulk ESS per parameter.
     ess_tail : dict[str, float]
-        Folded ("tail") ESS per parameter (see ess()).
+        Tail ESS per parameter (see ess()).
     mcse_values : dict[str, float]
-        MCSE per parameter.
+        MCSE of the mean per parameter.
     mcse_sd_values : dict[str, float]
         MCSE/SD ratio per parameter.
     geweke_z : dict[str, float]
-        Geweke z per parameter.
+        Geweke z per parameter.  This and the other Geweke and
+        Heidelberger-Welch entries are empty with several chains.
     geweke_p : dict[str, float]
         Geweke p-value per parameter.
     acf_values : dict[str, Dict[int, float]]
-        ACF at lags [1,5,10,50] per parameter.
+        ACF of the first chain at lags [1,5,10,50] per parameter.
     status : dict[str, str]
-        'PASS', 'WARN', or 'FAIL' per parameter.
+        'PASS', 'WARN', 'FAIL', or 'FIXED' (a value the model holds constant,
+        such as a trait variance fixed at 1) per parameter.
     accept_rates : dict[str, float]
         MH acceptance rates from the sampler (empty for pure Gibbs).
     hw_passed : dict[str, bool]
@@ -889,7 +945,7 @@ class DiagnosticReport:
     geweke_burnin : dict[str, float or None]
         Fraction of the stored draws to discard before the parameter passes
         Geweke (0 if it passes as is; None if it never passes).
-    n_pass, n_warn, n_fail : int
+    n_pass, n_warn, n_fail, n_fixed : int
         Number of parameters with each status.
     n_needs_burnin : int
         Parameters whose Geweke flag clears after a burn-in.
@@ -899,8 +955,7 @@ class DiagnosticReport:
         Largest geweke_burnin among parameters that need one: discarding
         this fraction of the stored draws clears all of them.
     geweke_alpha : float
-        Geweke significance level the report was built with; console_summary
-        flags |z| > geweke_zcrit(geweke_alpha).
+        Geweke significance level the report was built with (one chain only).
     """
     summary_status:  str
     n_chains:        int
@@ -927,6 +982,7 @@ class DiagnosticReport:
     n_pass:          int = 0
     n_warn:          int = 0
     n_fail:          int = 0
+    n_fixed:         int = 0
     n_needs_burnin:  int = 0
     n_not_converged: int = 0
     recommended_burnin: float = 0.0
@@ -948,17 +1004,19 @@ class DiagnosticReport:
 
     @property
     def overview(self):
-        """One-row table: overall status, run size, status counts, burn-in."""
+        """One-row table: overall status, run size, status counts (one chain: burn-in)."""
         pd = self._pd()
-        return pd.DataFrame([{
+        row = {
             "status": self.summary_status, "n_chains": self.n_chains,
             "n_iter": self.n_iter, "n_draws_per_chain": self.n_samples,
             "n_params": len(self.param_names), "n_pass": self.n_pass,
-            "n_warn": self.n_warn, "n_fail": self.n_fail,
-            "n_needs_burnin": self.n_needs_burnin,
-            "n_not_converged": self.n_not_converged,
-            "recommended_burnin": self.recommended_burnin,
-        }])
+            "n_warn": self.n_warn, "n_fail": self.n_fail, "n_fixed": self.n_fixed,
+        }
+        if self.n_chains == 1:
+            row.update(n_needs_burnin=self.n_needs_burnin,
+                       n_not_converged=self.n_not_converged,
+                       recommended_burnin=self.recommended_burnin)
+        return pd.DataFrame([row])
 
     @property
     def params(self):
@@ -972,13 +1030,16 @@ class DiagnosticReport:
             "ess_tail":       [self.ess_tail.get(n, nan) for n in names],
             "mcse":           [self.mcse_values.get(n, nan) for n in names],
             "mcse_sd":        [self.mcse_sd_values.get(n, nan) for n in names],
-            "geweke_z":       [self.geweke_z.get(n, nan) for n in names],
-            "geweke_p":       [self.geweke_p.get(n, nan) for n in names],
-            "geweke_status":  [self.geweke_status.get(n) for n in names],
-            "geweke_burnin":  [self.geweke_burnin.get(n) for n in names],
-            "hw_passed":      [self.hw_passed.get(n, True) for n in names],
-            "hw_n_discarded": [self.hw_n_discarded.get(n, 0) for n in names],
         }
+        if self.n_chains == 1:
+            cols.update({
+                "geweke_z":       [self.geweke_z.get(n, nan) for n in names],
+                "geweke_p":       [self.geweke_p.get(n, nan) for n in names],
+                "geweke_status":  [self.geweke_status.get(n) for n in names],
+                "geweke_burnin":  [self.geweke_burnin.get(n) for n in names],
+                "hw_passed":      [self.hw_passed.get(n) for n in names],
+                "hw_n_discarded": [self.hw_n_discarded.get(n) for n in names],
+            })
         for lag in (1, 5, 10, 50):
             cols[f"acf_{lag}"] = [self.acf_values.get(n, {}).get(lag, nan) for n in names]
         cols["status"] = [self.status.get(n, "PASS") for n in names]
@@ -986,6 +1047,8 @@ class DiagnosticReport:
         return param_info(names).join(df)
 
     def _reasons(self, row) -> str:
+        if np.isnan(row["ess_bulk"]):
+            return "the draws never change"
         out = []
         r = row["rhat"]
         if r == r and r > RHAT_FAIL:
@@ -999,15 +1062,14 @@ class DiagnosticReport:
         v = row["mcse_sd"]
         if v == v and v > MCSE_SD_WARN:
             out.append(f"MCSE/SD {v:.3f} > {MCSE_SD_WARN}")
-        a50 = row["acf_50"]
-        if a50 == a50 and abs(a50) > ACF_LAG50_WARN:
-            out.append(f"|ACF(50)| {abs(a50):.2f} > {ACF_LAG50_WARN}")
+        if self.n_chains > 1:
+            return "; ".join(out)
         gs = row["geweke_status"]
         if gs == "converged_after_burnin":
             out.append(f"Geweke: discard first {100 * (row['geweke_burnin'] or 0):.0f}%")
         elif gs == "not_converged":
             out.append("Geweke: not stationary")
-        if self.n_chains == 1 and not row["hw_passed"]:
+        if not row["hw_passed"]:
             out.append("Heidelberger-Welch failed")
         return "; ".join(out)
 
@@ -1015,7 +1077,7 @@ class DiagnosticReport:
     def flagged(self):
         """WARN and FAIL rows of ``params``, worst first, with a reason."""
         df = self.params
-        df = df[df["status"] != "PASS"].copy()
+        df = df[df["status"].isin(["WARN", "FAIL"])].copy()
         df.insert(0, "reason", [self._reasons(r) for _, r in df.iterrows()])
         order = df["status"].map({"FAIL": 0, "WARN": 1})
         return df.assign(_o=order).sort_values(["_o", "kind"]).drop(columns="_o")
@@ -1029,6 +1091,7 @@ class DiagnosticReport:
                     n_pass=("status", lambda x: int((x == "PASS").sum())),
                     n_warn=("status", lambda x: int((x == "WARN").sum())),
                     n_fail=("status", lambda x: int((x == "FAIL").sum())),
+                    n_fixed=("status", lambda x: int((x == "FIXED").sum())),
                     max_rhat=("rhat", "max"),
                     min_ess_bulk=("ess_bulk", "min"),
                     min_ess_tail=("ess_tail", "min"),
@@ -1118,7 +1181,8 @@ class DiagnosticReport:
     # ------------------------------------------------------------------
     def _headline(self) -> str:
         return (f"DiagnosticReport: {self.summary_status} | {len(self.param_names)} parameters, "
-                f"{self.n_pass} PASS, {self.n_warn} WARN, {self.n_fail} FAIL | "
+                f"{self.n_pass} PASS, {self.n_warn} WARN, {self.n_fail} FAIL"
+                + (f", {self.n_fixed} FIXED" if self.n_fixed else "") + " | "
                 f"{self.n_chains} chain(s) x {self.n_samples} draws"
                 + (f" | recommended burn-in {100 * self.recommended_burnin:.0f}%"
                    if self.recommended_burnin else ""))
@@ -1147,54 +1211,43 @@ class DiagnosticReport:
 # ===========================================================================
 
 def _classify_param(
-    name:          str,
     rhat_val:      float | None,
     ess_b:         float,
     ess_t:         float,
     mcse_sd:       float,
-    acf_lag50:     float,
-    geweke_status: str = "converged",
-    hw_passed_v:   bool = True,
+    geweke_status: str | None = None,
+    hw_passed_v:   bool | None = None,
 ) -> str:
-    """Return 'PASS', 'WARN', or 'FAIL' for one parameter.
+    """Return 'PASS', 'WARN', or 'FAIL' for one estimated parameter.
 
-    Stationarity uses the three-way Geweke sweep status:
-      - 'converged'              -> no stationarity flag
-      - 'converged_after_burnin' -> WARN: the chain is fine but was under-warmed;
-                                    the report carries the recommended discard.
-                                    (Deliberately NOT a FAIL — it is remediable.)
-      - 'not_converged'          -> FAIL: never stabilises across the discard sweep.
-    Combined with H-W (which tests the whole distribution, not just the mean):
-    H-W failure is also a FAIL, and the two are reported separately so the user
-    sees WHICH test flagged and can judge disagreement.
+    FAIL: the draws never change (no ESS exists), R-hat above RHAT_FAIL or, with
+    one chain, both stationarity tests failed.  Geweke compares the means of two
+    segments and Heidelberger-Welch the whole path, so a parameter that passes
+    one of them is a WARN.
+
+    WARN: R-hat above RHAT_WARN, bulk or tail ESS below ESS_WARN, MCSE/SD above
+    MCSE_SD_WARN or, with one chain, one failed test or a recommended burn-in.
+
+    ``geweke_status`` and ``hw_passed_v`` are None with several chains, where
+    split R-hat replaces both tests.
     """
-    # --- Stationarity: hard FAIL only when a parameter passes NEITHER test. ---
-    # Geweke (post-sweep) and H-W test different things (mean drift vs whole-
-    # distribution drift), so one test vouching for stationarity is evidence the
-    # chain is usable. A parameter is FAILed only if BOTH reject it; if EITHER
-    # passes, disagreement is uncertainty -> WARN, not condemnation.
-    geweke_ok = (geweke_status != "not_converged")   # converged or needs-burnin
-    stationarity_fail = (not geweke_ok) and (not hw_passed_v)
-
-    # FAIL conditions
+    if np.isnan(ess_b):
+        return "FAIL"
     if rhat_val is not None and rhat_val > RHAT_FAIL:
         return "FAIL"
-    if stationarity_fail:
+    geweke_fail = geweke_status == "not_converged"
+    hw_fail = hw_passed_v is False
+    if geweke_fail and hw_fail:
         return "FAIL"
 
-    # WARN conditions
-    # any stationarity disagreement, or a remediable under-warmup, is a WARN
-    if (not geweke_ok) or (not hw_passed_v) or (geweke_status == "converged_after_burnin"):
+    if geweke_fail or hw_fail or geweke_status == "converged_after_burnin":
         return "WARN"
     if rhat_val is not None and rhat_val > RHAT_WARN:
         return "WARN"
-    if min(ess_b, ess_t) < ESS_WARN:
+    if ess_b < ESS_WARN or ess_t < ESS_WARN:
         return "WARN"
     if mcse_sd > MCSE_SD_WARN:
         return "WARN"
-    if not np.isnan(acf_lag50) and abs(acf_lag50) > ACF_LAG50_WARN:
-        return "WARN"
-
     return "PASS"
 
 
@@ -1221,7 +1274,7 @@ def convergence_report(
     geweke_alpha : float
         Two-sided significance level of the Geweke test (default
         GEWEKE_ALPHA = 0.003, |z| cutoff ~2.97).  Larger values reject more
-        readily.
+        readily.  Used with one chain only.
 
     Returns
     -------
@@ -1277,73 +1330,56 @@ def convergence_report(
     # R-hat, ESS and MCSE for every parameter at once (vectorized; the same
     # numbers as rhat(), ess() and mcse() parameter by parameter).
     _bd = _batch_diagnostics(chains_3d, want_rhat=(C >= 2))
-    # Geweke (first chain; primary for one chain, supplementary otherwise),
-    # the progressive-discard sweep, batched over parameters as well.
-    _chain0 = np.asarray(chains_3d[:, 0, :], dtype=np.float64)
-    if _chain0.shape[0] < 20:
-        raise ValueError(f"Chain must have at least 20 samples for Geweke; got {_chain0.shape[0]}.")
-    _gz, _gp = _geweke_cols(_chain0)
-    _sweeps = _geweke_sweep_cols(_chain0, alpha=geweke_alpha)
+    if S < (20 if C == 1 else 8):
+        raise ValueError(f"The diagnostics need at least {20 if C == 1 else 8} draws "
+                         f"per chain; got {S}.")
+    # One chain: the Geweke sweep over burn-ins and Heidelberger-Welch.  With
+    # several chains split R-hat takes over, and neither test is computed.
+    if C == 1:
+        _gz, _gp = _geweke_cols(chains_3d[:, 0, :])
+        _sweeps = _geweke_sweep_cols(chains_3d[:, 0, :], alpha=geweke_alpha)
+
+    # Values the model holds constant are stored with the draws.  They are not
+    # estimated, so they get no diagnostics; any other constant column is stuck.
+    fixed = set(getattr(results[0], "fixed_params", ()) or ())
 
     for idx, name in enumerate(names):
-        param_chains = chains_3d[:, :, idx]  # [S, C]
-
-        # --- R-hat (multi-chain only) ---
+        x0 = chains_3d[:, 0, idx]
+        rhat_v = float(_bd["rhat"][idx]) if C >= 2 else None
         if C >= 2:
-            rhat_v = float(_bd["rhat"][idx])
             rhat_vals[name] = rhat_v
-        else:
-            rhat_v = None
+        ess_bulk_d[name] = ess_b = float(_bd["ess_bulk"][idx])
+        ess_tail_d[name] = ess_t = float(_bd["ess_tail"][idx])
+        mcse_d[name]     = float(_bd["mcse"][idx])
+        mcse_sd_d[name]  = mcse_sd_v = float(_bd["mcse_sd"][idx])
+        acf_d[name]      = acf(x0, lags=ACF_LAGS)          # first chain
 
-        # --- ESS ---
-        ess_b, ess_t = float(_bd["ess_bulk"][idx]), float(_bd["ess_tail"][idx])
-        ess_bulk_d[name] = ess_b
-        ess_tail_d[name] = ess_t
+        if results[0].param_names[idx] in fixed:
+            status_d[name] = "FIXED"
+            continue
 
-        # --- MCSE ---
-        mcse_v, mcse_sd_v = float(_bd["mcse"][idx]), float(_bd["mcse_sd"][idx])
-        mcse_d[name]    = mcse_v
-        mcse_sd_d[name] = mcse_sd_v
+        gew_status = hw_pass = None
+        if C == 1:
+            geweke_z_d[name] = float(_gz[idx])
+            geweke_p_d[name] = float(_gp[idx])
+            gew_status = _sweeps[idx].status
+            geweke_status_d[name] = gew_status
+            geweke_burnin_d[name] = _sweeps[idx].recommended_discard
+            hw_pass, hw_n_discarded_d[name] = heidelberger_welch(x0, alpha=HW_ALPHA)
+            hw_passed_d[name] = hw_pass
 
-        # --- Geweke (on concatenated chain for multi-chain, first chain for single) ---
-        geweke_z_d[name] = float(_gz[idx])
-        geweke_p_d[name] = float(_gp[idx])
-        # progressive-discard sweep: distinguishes "needs burn-in" from "broken".
-        _sweep = _sweeps[idx]
-        geweke_status_d[name] = _sweep.status
-        geweke_burnin_d[name] = _sweep.recommended_discard
+        status_d[name] = _classify_param(rhat_v, ess_b, ess_t, mcse_sd_v,
+                                         gew_status, hw_pass)
 
-        # --- ACF (first chain; representative) ---
-        acf_d[name] = acf(param_chains[:, 0], lags=ACF_LAGS)
+    flagged = [n for n in names if status_d[n] in ("WARN", "FAIL")]
 
-        # --- Heidelberger-Welch (first chain; primary for n_chains=1) ---
-        try:
-            hw_pass, hw_disc = heidelberger_welch(param_chains[:, 0])
-        except Exception:
-            hw_pass, hw_disc = True, 0   # don't let H-W crash the report
-        hw_passed_d[name]      = hw_pass
-        hw_n_discarded_d[name] = hw_disc
-
-        # --- Status ---
-        acf50 = acf_d[name].get(50, float('nan'))
-        status_d[name] = _classify_param(
-            name, rhat_v, ess_b, ess_t, mcse_sd_v, acf50,
-            geweke_status=geweke_status_d[name],
-            hw_passed_v=(hw_pass if C == 1 else True),
-        )
-
-    flagged = [n for n in names if status_d.get(n, "PASS") != "PASS"]
-
-    # --- Counts, not a collapsed verdict. ---
-    # The old rule made the WHOLE run FAIL if ANY single parameter failed. With
-    # hundreds/thousands of parameters tested at a per-parameter alpha, a few
-    # flags are EXPECTED by chance even under perfect convergence, so an
-    # any-fail-fails-all verdict is misleading. We instead report the
-    # DISTRIBUTION of per-parameter statuses and let the user judge.
+    # Counts per status.  With thousands of parameters a few flags occur by
+    # chance, so the counts say more than the overall label.
     statuses = list(status_d.values())
     n_pass  = statuses.count("PASS")
     n_warn  = statuses.count("WARN")
     n_fail  = statuses.count("FAIL")
+    n_fixed = statuses.count("FIXED")
 
     # Post-sweep breakdown of stationarity: how many flags are just under-warmup
     # (remediable) vs genuinely unresolved.
@@ -1357,9 +1393,7 @@ def convergence_report(
     recommended_burnin = max(_burnins) if _burnins else 0.0
 
     # `summary_status` is ADVISORY, not a gate.
-    # A per-parameter FAIL already means "failed R-hat, OR failed BOTH stationarity
-    # tests" (see _classify_param) — a parameter that passes EITHER Geweke or H-W
-    # is at worst a WARN. So the run-level label just reads off the counts:
+    # The run-level label reads off the counts (see _classify_param):
     #   FAIL if any parameter is a hard FAIL; else WARN if any WARN; else PASS.
     if n_fail > 0:
         overall = "FAIL"
@@ -1403,6 +1437,7 @@ def convergence_report(
         n_pass=n_pass,
         n_warn=n_warn,
         n_fail=n_fail,
+        n_fixed=n_fixed,
         n_needs_burnin=n_needs_burnin,
         n_not_converged=n_not_converged,
         geweke_alpha=geweke_alpha,
@@ -1438,7 +1473,8 @@ def console_summary(report: DiagnosticReport) -> None:
     # --- Status distribution, not a single verdict. ---
     n_tot = report.n_pass + report.n_warn + report.n_fail
     print(f"   parameters: {report.n_pass} PASS · {report.n_warn} WARN · "
-          f"{report.n_fail} FAIL   (of {n_tot})")
+          f"{report.n_fail} FAIL   (of {n_tot}"
+          + (f"; {report.n_fixed} more fixed by the model)" if report.n_fixed else ")"))
     if report.n_needs_burnin:
         pct = int(round(100 * report.recommended_burnin))
         print(f"   {report.n_needs_burnin} flagged only for under-warmup — "
@@ -1451,6 +1487,15 @@ def console_summary(report: DiagnosticReport) -> None:
     print("   status key:")
     for _ln in STATUS_LEGEND_LINES:
         print(f"     {_ln}")
+
+    def _some(names):
+        return f"[{', '.join(names[:5])}{'...' if len(names) > 5 else ''}]"
+
+    # Draws that never change have no ESS, R-hat or MCSE: say so first.
+    stuck = [n for n in report.param_names
+             if report.status.get(n) == "FAIL" and np.isnan(report.ess_bulk.get(n, 0.0))]
+    if stuck:
+        print(f"✕ {len(stuck)} parameter(s) never changed  {_some(stuck)}")
 
     if C == 1:
         print("⚠  Single chain — R-hat unavailable. "
@@ -1507,25 +1552,16 @@ def console_summary(report: DiagnosticReport) -> None:
             detail = None
         _print_line("Convergence ", "R-hat  ", mark == "✓", detail, mark=mark)
 
-        # Stationarity (Geweke — supplementary)
-        _zc = geweke_zcrit(report.geweke_alpha)
-        geweke_fail = [n for n in report.param_names
-                       if abs(report.geweke_z.get(n, 0.0)) > _zc]
-        _print_line(
-            "Stationarity", "Geweke",
-            len(geweke_fail) == 0,
-            f"{len(geweke_fail)} parameters failed  "
-            f"[{', '.join(geweke_fail[:5])}{'...' if len(geweke_fail) > 5 else ''}]"
-            if geweke_fail else None,
-        )
-
-    # Mixing (ESS)
-    ess_warn = [n for n in report.param_names
-                if report.ess_bulk.get(n, float('inf')) < ESS_WARN]
+    # Mixing (ESS): bulk or tail
+    inf = float("inf")
+    ess_warn = [n for n in report.param_names if n not in stuck
+                and (report.ess_bulk.get(n, inf) < ESS_WARN
+                     or report.ess_tail.get(n, inf) < ESS_WARN)]
     _print_line(
         "Mixing      ", "ESS    ",
         len(ess_warn) == 0,
-        f"{len(ess_warn)} parameters ESS < {ESS_WARN}  [call fit.diagnostics()]"
+        f"{len(ess_warn)} parameters with bulk or tail ESS < {ESS_WARN}  "
+        f"[call fit.diagnostics()]"
         if ess_warn else None,
     )
 

@@ -6,6 +6,30 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed (convergence diagnostics)
+- **A parameter whose draws never change is a FAIL.** It was reported as PASS with
+  R-hat 1 and the largest possible ESS, even when chains were stuck at different
+  values. Values the model fixes on purpose (a trait variance of 1) are recorded
+  in `MCMCResult.fixed_params` and get the new status `FIXED`.
+- `rhat`, `ess` and `mcse` follow Vehtari et al. (2021) in full and are checked
+  against ArviZ:
+  - R-hat is the larger of the unfolded and folded versions, so it also detects
+    chains that differ in spread;
+  - the ESS uses split chains and the between-chain variance, so chains that
+    disagree or drift have a low ESS; it is no longer capped at the number of draws;
+  - the tail ESS is the smaller ESS of the 5% and 95% quantile indicators (it was
+    the ESS of the folded draws);
+  - the MCSE of the mean uses the ESS of the mean, not the bulk ESS;
+  - the autocorrelation sum uses Geyer's initial monotone sequence.
+- With several chains, Geweke and Heidelberger-Welch are no longer computed, and
+  their columns are absent from the tables: split R-hat takes over. With one
+  chain nothing changes, except that Geweke uses the same autocorrelation sum as
+  the ESS.
+- The lag-50 autocorrelation is reported but sets no status
+  (`diagnostics.ACF_LAG50_WARN` is removed).
+- The console and the HTML report count and explain low tail ESS, and no longer
+  advise thinning.
+
 ### Added
 - `docs/user_guide.md`: how to specify, fit and read a model, step by step,
   with the restrictions, prior names, defaults and `fit()` options in tables.

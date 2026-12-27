@@ -470,14 +470,25 @@ report.sampler             # acceptance rate and end of warm-up per block
 | Status | Meaning |
 |---|---|
 | PASS | no sign of a problem |
-| WARN | usable, but check: low effective sample size, a few more iterations to discard, or two tests that disagree |
-| FAIL | R-hat above 1.05, or both stationarity tests failed |
+| WARN | usable, but check: low effective sample size, large Monte Carlo error, or R-hat above 1.01. With one chain, also a few more iterations to discard, or one failed test |
+| FAIL | R-hat above 1.05, or draws that never change. With one chain, also both stationarity tests failed |
+| FIXED | held at a value by the model, such as a trait variance fixed at 1; no diagnostics |
 
-Parameters are flagged when R-hat is above 1.01, the effective sample size is
-below 400, or the Monte Carlo standard error is above 0.10 posterior standard
-deviations. With one chain there is no R-hat, and the Geweke and
-Heidelberger-Welch tests take its place. The usual remedy for a flag is a longer
-run.
+Parameters are flagged when R-hat is above 1.01, the bulk or tail effective
+sample size is below 400, or the Monte Carlo standard error of the mean is above
+0.10 posterior standard deviations.
+
+| Measure | Question |
+|---|---|
+| R-hat | do the chains, and the two halves of each chain, agree in location and spread? |
+| bulk ESS | how many independent draws is the center of the posterior worth? |
+| tail ESS | the same for its 5% and 95% points |
+| MCSE | how far may the posterior mean be from its exact value, because the run is finite? |
+
+With one chain there is no R-hat, and the Geweke and Heidelberger-Welch tests
+take its place. With several chains these two tests are not computed. The
+autocorrelations are reported to help explain a low effective sample size and set
+no status. The usual remedy for a flag is a longer run; thinning does not help.
 
 ### Estimates and draws
 
