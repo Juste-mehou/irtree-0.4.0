@@ -604,6 +604,8 @@ irtree/                              # repository root
 │       ├── _chain_reader.py         # reads a stored draw back into node parameters, offsets, Σ_θ
 │       ├── marginal.py              # Layer 10: marginal log-likelihood (traits integrated out)
 │       ├── model_comparison.py      # Layer 10: PSIS-LOO, WAIC, marginal DIC, stacking, compare()
+│       ├── predictive.py            # Layer 11: replicated datasets, posterior predictive checks
+│       ├── _ppmc_plots.py           # figures of the checks
 │       └── fit.py                   # irtree_fit, IRTreeFit, plots, HTML report
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
@@ -1454,6 +1456,59 @@ missing covariate value) and `tests/test_model_comparison.py` (ArviZ values
 for smoothing, k, relative efficiency and stacking; a normal model with exact
 LOO and DIC penalty; the Monte Carlo error against replication).
 
+## 11.2 Absolute fit: predictive.py
+
+Absolute fit asks whether the model could have produced the data. Posterior
+predictive model checking simulates datasets from the fitted model and
+compares the observed data with them on chosen statistics (Sinharay, Johnson
+& Stern, 2006). Applying the statistics node by node and between nodes is
+this package's extension to trees.
+
+| Function | Purpose |
+|----|----|
+| `simulate(fit, n=1000, seed=1)` | Replicated datasets, one per posterior draw (`Simulations`: `sims[j]`, `.array`, `.frame()`, `.node(r)`, `.observed`) |
+| `ppmc(fit, n=1000, statistics=None, statistic=None, seed=1, bins=5, min_items=5, sims=None)` | The checks (`PPMC`: `summary()`, `table(name, node=)`, `plot(name, node=)`) |
+
+**A replicated dataset.** The shared parameters ψ of one draw (the draws
+evenly spaced over the chains); a new trait vector for every person from
+N(0, Σ) of that draw, not the sampled traits, which were fitted to the
+persons' own responses; each node's outcome drawn from the probabilities that
+the node's own `log_prob` gives, so every node model is simulated from the
+likelihood it was fitted with; the category read from the mapping matrix. The
+design is kept: persons, items, covariate values, missing responses. A
+missing person or person-by-item covariate value is drawn from its prior; a
+missing item covariate value keeps the draw's imputed value. The data step
+now stores `categories_start`, so the datasets use the user's codes.
+
+**Statistics.** At nodes with two outcomes: the biserial correlation of each
+item with the rest score and its SD over items; the odds ratio of each item
+pair (half an observation added to each cell); the Mantel-Haenszel odds ratio
+given the rest score; between two nodes, the odds ratio of item i at one node
+with item j ≠ i at the other (for the same item, everyone who reached the
+lower node has the same outcome at the upper one). For every node type: how
+many persons used each category 0, 1, 2, ... times, with a chi-square-type
+summary per category. Shares of categories per item are not offered: the
+locations fit them by construction.
+
+**Rest score.** A pseudo-item exists only where the person reached the node,
+so the rest score is the share of 1s among the other reached items, in `bins`
+equal intervals, the same for observed and replicated data. Persons with
+fewer than `min_items` other reached items are left out. In simulations with
+12 items, 1, 3 and 5 items detected a second dimension equally well and 8
+detected it less often when half of the responses did not reach the node;
+5 is the default.
+
+**PPP-value.** The share of replicated datasets whose statistic is at least
+the observed one, among the replications where it is defined; missing when
+it is undefined for the observed data or for more than half of the
+replications. No pass or fail label is given.
+
+Tests (`tests/test_ppmc.py`): the simulator against the harness simulator;
+each statistic against a direct loop; and data with a known defect (none,
+unequal discriminations, two blocks of items, a trait that is not normal, a
+wrong correlation between dimensions), each detected by the statistic that
+targets it.
+
 **Logistic-equivalent rescaling.** `fit.to_logit()` returns the posterior
 summary with each parameter multiplied by its factor (and a `factor`
 column). The factor 1.702 multiplies the linear predictor
@@ -1509,6 +1564,7 @@ fit = irtree.irtree_fit(
 | `summary_df()`, `coef()`, `credible_interval(level, method)` | table, posterior means, intervals |
 | `to_logit()` | logistic-equivalent summary (§11) |
 | `marginal_log_lik()`, `loo()`, `waic()`, `dic()` | model comparison (§11.1); compare fits with `irtree.compare` |
+| `simulate(n)`, `ppmc(n, statistics, statistic)` | replicated datasets and posterior predictive checks (§11.2) |
 | `plot_trace(params, max_params=12)`, `plot_acf(params, lags, max_params=12)`, `plot_posterior(params, max_params=16)` | matplotlib Figures (no `plt.show()`, backend untouched) |
 | `report(path="irtree_report.html", plot_params="default")` | writes the HTML report |
 
@@ -1529,6 +1585,7 @@ fit = irtree.irtree_fit(
 | Chains | → | `DiagnosticReport` | `diagnostics` |
 | Chains | → | Summaries, intervals, logit rescaling | `posterior` |
 | Chains + data | → | Marginal log-likelihood table; LOO, WAIC, DIC; model comparison | `marginal`, `model_comparison` |
+| Chains + data | → | Replicated datasets; posterior predictive checks | `predictive` |
 | Everything | → | `IRTreeFit`, console verdict, plots, HTML report | `fit` |
 
 ------------------------------------------------------------------------

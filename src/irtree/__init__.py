@@ -150,6 +150,11 @@ from irtree.posterior import (
 )
 
 # ---------------------------------------------------------------------------
+# Absolute fit: posterior predictive checks
+# ---------------------------------------------------------------------------
+from irtree.predictive import PPMC, Simulations, ppmc, simulate
+
+# ---------------------------------------------------------------------------
 # Priors
 # ---------------------------------------------------------------------------
 from irtree.priors import (
@@ -212,6 +217,8 @@ __all__ = [
     "marginal_log_lik", "MarginalLogLik", "loo", "waic", "dic", "compare",
     "psis", "stacking_weights",
     "LOOResult", "WAICResult", "DICResult", "Comparison",
+    # posterior predictive checks
+    "simulate", "ppmc", "Simulations", "PPMC",
     # fit
     "irtree_fit", "IRTreeFit",
     # high-level model object

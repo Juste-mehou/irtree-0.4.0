@@ -74,6 +74,7 @@ The "both / one / none" split is the map of this axis:
 | **mcmc_adapt** | ✓ step-size moves the right direction | freezes after warmup |
 | **diagnostics** | ✓ R-hat / ESS on constructed input | — |
 | **posterior** | ✓ summaries on constructed input; ✓ probit→logit conversion on known params (§9.3) | — |
+| **predictive** | ✓ simulator against the harness simulator; ✓ each statistic against a direct loop; ✓ data with a known defect, detected by the statistic that targets it | — |
 | **marginal, model_comparison** | ✓ marginal likelihood against a fixed fine grid; ✓ PSIS, k, relative efficiency and stacking against ArviZ values; ✓ LOO, WAIC and DIC against a normal model with exact answers; ✓ Monte Carlo error against replication | — |
 | **mcmc_sampler** | **none** — pure orchestration, nothing hand-verifiable in isolation | finiteness, reproducibility, MH liveness (all require a running chain) |
 

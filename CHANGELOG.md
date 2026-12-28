@@ -6,6 +6,23 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Added (absolute fit: posterior predictive checks)
+- `fit.ppmc()`: could the model have produced these data? It simulates datasets
+  from the fitted model (1,000 by default, one per posterior draw, with new
+  traits drawn from the population) and compares the real data with them
+  (Sinharay, Johnson & Stern, 2006). Statistics at each node with two outcomes:
+  biserial correlations and their spread, odds ratios and Mantel-Haenszel
+  statistics of item pairs; between nodes: odds ratios of pairs of different
+  items; for every node: how often each person used each category. Your own
+  statistic is a function of one dataset (`statistic=`). The result prints what
+  stands out, and has `table(name, node=)` and `plot(name, node=)`. No pass or
+  fail label is given.
+- `fit.simulate()`: the simulated datasets, in the layout and category codes of
+  the real data (`sims[j]`, `sims.array`, `sims.frame()`, `sims.node(r)`,
+  `sims.observed`).
+- The prepared data keep `categories_start`.
+- Not yet: association statistics for nodes with more than two outcomes (#38).
+
 ### Changed (model comparison: LOO, WAIC, DIC)
 - **`fit.loo()` and `fit.waic()` gave wrong numbers and are replaced.** They left
   out one person at a time but used the likelihood given that person's sampled

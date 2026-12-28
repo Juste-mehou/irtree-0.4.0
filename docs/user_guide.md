@@ -607,6 +607,84 @@ less than 0.01. The table is computed once and kept, and nothing is computed
 until a criterion is asked for. Its cost grows with the number of persons,
 items and draws, and multiplies with the number of correlated dimensions.
 
+### Checking the model
+
+Comparing models says which one predicts better. It does not say whether the
+best one is adequate. `fit.ppmc()` asks that second question: could the model
+have produced these data? It simulates datasets from the fitted model and
+compares the real data with them (posterior predictive model checking;
+Sinharay, Johnson & Stern, 2006).
+
+```python
+check = fit.ppmc()                            # 1,000 simulated datasets, all statistics
+print(check)                                  # what stands out, by statistic and node
+check.table("mantel_haenszel", node=2)        # observed, replicated interval, PPP-value
+check.plot("mantel_haenszel", node=2)         # a matplotlib figure
+```
+
+Each simulated dataset uses the shared parameters of one posterior draw and a
+new trait for every person, drawn from the population of that draw. It keeps
+the persons, items, covariate values and missing responses of the real data.
+
+| Statistic | What it is | What it detects |
+|---|---|---|
+| `biserial`, `biserial_sd` | correlation of an item's outcome at a node with the rest score; its SD over the items of the node | items that discriminate unequally |
+| `odds_ratio` | how strongly two items go together at a node | dependence that the trait does not explain |
+| `mantel_haenszel` | the same among persons with a similar rest score | the same, more sharply; extra dimensions |
+| `odds_ratio_between` | an item at one node with another item at another node | a wrong correlation between dimensions; nodes that are not independent given the traits |
+| `category_counts`, `category_counts_chisq` | how many persons used each category 0, 1, 2, ... times; one summary per category | a trait distribution that is not normal |
+
+The share of each category at an item is not offered: the item locations fit
+it, so it looks fine under any model.
+
+How to read it:
+
+* The table gives, for each item or pair, the observed value, the median and
+  90% interval of the simulated values, and the PPP-value: the share of
+  simulated datasets whose value is at least the observed one. Near 0, the
+  observed value is above what the model produces; near 1, below.
+* A PPP-value is not the p-value of a test. Under a correct model the values
+  gather around 0.5, so an extreme value means more than it would in a test.
+  With many pairs, a few extreme values still appear by chance.
+* Read patterns, not single values: all the pairs of one item, or a block of
+  items that go together more than the model allows. The matrix drawn by
+  `plot()` shows such blocks. No pass or fail label is given.
+* A model that passes every check is not proven right; it is not shown wrong
+  on the features that were checked.
+
+**The rest score in a tree.** A person has an outcome at a node only on the
+items where they reached it, so the rest score is the share of 1s among the
+other items reached, cut into `bins=5` equal intervals. Persons who reached
+the node on fewer than `min_items=5` other items are left out of the
+statistics that use it.
+
+**Nodes with more than two outcomes** are simulated, and `category_counts`
+covers them, but the biserial, odds ratio and Mantel-Haenszel statistics need
+two outcomes. `print(check)` lists the nodes left out.
+
+**Your own statistic** is a function of one dataset. It is applied to the real
+data and to every simulated dataset:
+
+```python
+def rapid_spread(y):                          # y: persons by items, your codes, NaN if missing
+    return np.nanstd(np.nanmean(y == 1, axis=1))   # how much persons differ in rapid guessing
+
+fit.ppmc(statistics=[], statistic=rapid_spread).table("rapid_spread")
+```
+
+**The simulated datasets** themselves:
+
+```python
+sims = fit.simulate(100)                      # one dataset per posterior draw
+sims[0]                                       # one dataset, laid out like your responses
+sims.array                                    # all: datasets by persons by items (-1 if missing)
+sims.frame(datasets=range(5))                 # long table: dataset, person, item, response
+sims.node(2)                                  # the 0/1 outcomes at node 2
+sims.observed                                 # the real data in the same layout
+```
+
+`fit.ppmc(sims=sims)` checks datasets that were already simulated.
+
 ### Plots and report
 
 ```python
@@ -632,6 +710,7 @@ NumPy arrays. The draws are the same.
 | Priors | `build_default_priors(spec, nodes)`, then `.set(name, prior, node=None)` |
 | Run | `irtree_fit(data, spec, nodes, priors=, constraints=, n_iter=, n_chains=, warmup_mode=, n_warmup=, ...)` |
 | Compare | `marginal_log_lik(results, data, nodes, spec=, constraints=, priors=)`, then `loo(table)`, `waic(table)`, `dic(table)`; `compare(fits)` |
+| Check | `simulate(fit, n=)`, `ppmc(fit, n=, statistics=, statistic=)` |
 
 ```python
 spec = irtree.disengagement_tree()
@@ -660,5 +739,7 @@ and returns the model with its program.
 | Thresholds and steps can be shared across nodes but not correlated | |
 | LOO, WAIC and DIC integrate at most three correlated dimensions, and stop with an error beyond | |
 | LOO, WAIC and DIC do not support missing person-by-item covariate values | |
+| The association statistics of `ppmc()` cover nodes with two outcomes only | #38 |
+| K-fold cross-validation by persons is not available yet | #40 |
 
 The changes in each version are in [CHANGELOG.md](../CHANGELOG.md).

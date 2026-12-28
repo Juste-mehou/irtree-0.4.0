@@ -160,6 +160,9 @@ class PreparedData(NamedTuple):
     # Trailing defaults so existing positional/keyword construction stays valid.
     person_ids: tuple | None = None   # length P, canonical order, or None
     item_ids:   tuple | None = None   # length I, canonical order, or None
+    # --- how the observed categories were coded (0 or 1 for the lowest) ---
+    # Kept so that simulated data (fit.simulate) use the user's own codes.
+    categories_start: int | None = None
 
 
 # ===========================================================================
@@ -614,6 +617,7 @@ def expand_data(
         W_names=W_names_out,
         person_ids=person_ids,
         item_ids=item_ids,
+        categories_start=int(categories_start),
     )
 
 
