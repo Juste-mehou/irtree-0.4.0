@@ -24,6 +24,15 @@ Quick start
     fit.summary()          # posterior summaries
     fit.diagnostics()      # R-hat, bulk and tail ESS, MCSE
 
+After the fit
+-------------
+    irtree.compare({"A": fit_a, "B": fit_b})   # which model predicts a new person
+                                               # better: PSIS-LOO, with WAIC and
+                                               # the marginal DIC on request
+    fit.ppmc()             # could the model have produced the data: posterior
+                           # predictive checks on simulated datasets
+    fit.simulate()         # the simulated datasets
+
 The public API is re-exported here for convenience; every name is also available
 from its defining submodule (e.g. ``irtree.node_models.ProbitRaschNode``).
 
@@ -88,9 +97,6 @@ from irtree.fit import (
 )
 
 # ---------------------------------------------------------------------------
-# Posterior summaries and information criteria
-# ---------------------------------------------------------------------------
-# ---------------------------------------------------------------------------
 # Model comparison (marginal likelihood: traits integrated out)
 # ---------------------------------------------------------------------------
 from irtree.marginal import MarginalLogLik, marginal_log_lik
@@ -143,6 +149,10 @@ from irtree.node_models import (
     ProbitTwoPLNode,
     make_node,
 )
+
+# ---------------------------------------------------------------------------
+# Posterior summaries
+# ---------------------------------------------------------------------------
 from irtree.posterior import (
     PosteriorSummary,
     credible_interval,

@@ -6,6 +6,18 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+- README: a "Comparing and checking models" example; the capability table and
+  the correctness section cover model comparison and model checking.
+- User guide: Section 8 opens with the four questions a fit answers
+  (convergence, estimates, relative fit, absolute fit) and says what the HTML
+  report includes.
+- Architecture (v11): what changed since v10, the directory listing, the
+  `PreparedData` fields, the report's seventh section, the tests of the model
+  fit layers, and the references they rest on.
+- TESTING.md lists the three new test files; module docstrings of `irtree`,
+  `irtree.fit` and `irtree.data_prep` mention the new methods and field.
+
 ### Added (absolute fit: posterior predictive checks)
 - `fit.ppmc()`: could the model have produced these data? It simulates datasets
   from the fitted model (1,000 by default, one per posterior draw, with new

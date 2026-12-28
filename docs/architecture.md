@@ -1,5 +1,5 @@
 ---
-title: "irtree Architecture — Consolidated Reference v10 (package 0.4)"
+title: "irtree Architecture — Consolidated Reference v11 (package 0.4)"
 format: pdf
 pdf-engine: xelatex
 output: word_document
@@ -10,7 +10,7 @@ editor_options:
 
 # irtree Python Package — Architecture & Structure
 
-## Consolidated Reference (v10 — reconciled against the 0.4 code)
+## Consolidated Reference (v11 — the 0.4 code, with model fit)
 
 A pip-installable Python package for Bayesian IRTree estimation via MCMC.
 
@@ -19,6 +19,23 @@ module does, why the sampler is built the way it is, and how the pieces fit.
 Where a decision was made and later superseded, only the current decision is
 shown; a short rationale is kept where the history explains the design.
 
+> **What changed from v10.** Model fit was added, in two layers that read the
+> chains after the run and are never started by the fit itself:
+>
+> - **Relative fit** (§11.1). LOO, WAIC and DIC are computed from the marginal
+>   likelihood, with person traits and missing person covariate values
+>   integrated out (`marginal.py`); `model_comparison.py` holds PSIS-LOO, WAIC,
+>   the marginal DIC, stacking and `compare()`. The earlier `loo_cv`,
+>   `compare_loo` and `compare_waic`, which used the likelihood given each
+>   person's sampled trait, are removed.
+> - **Absolute fit** (§11.2). `predictive.py` simulates replicated datasets
+>   with new traits and runs posterior predictive checks at each node and
+>   between nodes.
+> - `_chain_reader.py` reads a stored draw back into node parameters, covariate
+>   offsets and Σ_θ, for both layers and for the conditional likelihood.
+> - `PreparedData` keeps `categories_start`; the HTML report has an optional
+>   seventh section (§10.1).
+>
 > **What changed from v9.** v9 described the code before most of the 0.3.0
 > work. This revision was rebuilt against the code module by module:
 >
@@ -572,7 +589,7 @@ Display follows the user's convention.
 
 Standard src-layout for a pip-installable package. The modules mirror the
 pipeline (tree → data → node models → priors/constraints → sampler →
-diagnostics/posterior → fit).
+diagnostics/posterior → model fit → fit).
 
 ```
 irtree/                              # repository root
@@ -584,10 +601,11 @@ irtree/                              # repository root
 │   ├── architecture.md              # this document
 │   ├── full_conditionals.md         # every full conditional, derived
 │   ├── TESTING.md                   # the testing framework
+│   ├── user_guide.md                # how to specify, fit, read, compare and check a model
 │   └── questionnaire.md             # model-specification questionnaire
 ├── src/
 │   └── irtree/
-│       ├── __init__.py              # public API (63 names, __all__)
+│       ├── __init__.py              # public API (80 names, __all__)
 │       ├── tree_spec.py             # Layer 1: IRTreeSpec, factory trees
 │       ├── data_prep.py             # Layer 2: expand_data, PreparedData, covariate indices
 │       ├── ingest.py                # load_data: id-keyed data frames / CSV, formulas
@@ -610,9 +628,10 @@ irtree/                              # repository root
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
 │   ├── conftest.py
-│   └── test_*.py                    # ~25 files, one per module or capability
-└── notebooks/
-    └── tests/                       # the inspectable test notebooks (00–50)
+│   └── test_*.py                    # 43 files, one per module or capability
+├── notebooks/
+│   └── tests/                       # the inspectable test notebooks (00–50)
+└── replication/                     # the runs behind Sections 6 and 7 of the paper
 ```
 
 **src-layout rationale.** The package cannot be imported from the repository
@@ -702,6 +721,7 @@ PreparedData = NamedTuple(
     W, W_observed, W_feature_observed, n_missing_W,   # cell covariates [P, I, K_w]
     X_names, Q_names, W_names,            # covariate column names (for selection by name)
     person_ids, item_ids,                 # ids carried from load_data
+    categories_start,                     # 0 or 1: how the observed categories were coded
 )
 ```
 
@@ -1288,6 +1308,10 @@ HTML file:
 5.  Posterior summary
 6.  Trace and ACF plots for the first 50 parameters (`plot_params`: an
     integer or `"all"`)
+7.  Model fit: LOO, WAIC and the marginal DIC with their errors. Shown only
+    when one of them was computed before; the report never starts the
+    integration over the traits by itself. Posterior predictive checks are
+    not in the report.
 
 Section 4 is the one for Profile B: three bad parameters are hard to find in
 a 2000-row table and easy to read in their own section.
@@ -1640,6 +1664,12 @@ The testing framework is specified in `docs/TESTING.md`. In short:
     tiers A–C, 50 external cross-check) print the analytic target beside the
     observed value; the pytest files in `tests/` run the same kind of checks
     headless (the notebook-to-pytest conversion is planned).
+-   **Model fit against known answers.** The marginal likelihood is checked
+    against a fixed fine grid; the smoothing, k and stacking against stored
+    ArviZ values; LOO and DIC against a normal model with exact values; the
+    posterior predictive checks on simulated data whose defect is known. A
+    test that only checks finiteness is not accepted: the earlier LOO passed
+    one while being wrong.
 -   **Why coverage, not closeness.** Nearly every defect found while building
     the package was invisible to bitwise regression and visible only to a
     statistical check on a path that had never been run (a shared parameter
@@ -1664,6 +1694,7 @@ The testing framework is specified in `docs/TESTING.md`. In short:
 -   Lewandowski, D., Kurowicka, D., & Joe, H. (2009). Generating random correlation matrices based on vines and extended onion method. *Journal of Multivariate Analysis*, 100, 1989–2001.
 -   Liu, J. S., & Sabatti, C. (2000). Generalised Gibbs sampler and multigrid Monte Carlo for Bayesian computation. *Biometrika*, 87(2), 353–369.
 -   Liu, J. S., Wong, W. H., & Kong, A. (1994). Covariance structure of the Gibbs sampler with applications to the comparisons of estimators and augmentation schemes. *Biometrika*, 81(1), 27–40.
+-   Merkle, E. C., Furr, D., & Rabe-Hesketh, S. (2019). Bayesian comparison of latent variable models: Conditional versus marginal likelihoods. *Psychometrika*, 84(3), 802–829.
 -   Masters, G. N. (1982). A Rasch model for partial credit scoring. *Psychometrika*, 47, 149–174.
 -   Mehou, J. M., Leventhal, B. C., Hunsberger, J., & Bao, Y. (2026). An IRTree approach to investigating examinee-level predictors of disengagement on the PISA. *International Journal of Testing*, 26(2), 81–103.
 -   Muraki, E. (1992). A generalized partial credit model: Application of an EM algorithm. *Applied Psychological Measurement*, 16, 159–176.
@@ -1672,14 +1703,22 @@ The testing framework is specified in `docs/TESTING.md`. In short:
 -   Robbins, H., & Monro, S. (1951). A stochastic approximation method. *Annals of Mathematical Statistics*, 22(3), 400–407.
 -   Roberts, G. O., Gelman, A., & Gilks, W. R. (1997). Weak convergence and optimal scaling of random walk Metropolis algorithms. *Annals of Applied Probability*, 7, 110–120.
 -   Roberts, G. O., & Rosenthal, J. S. (2001). Optimal scaling for various Metropolis-Hastings algorithms. *Statistical Science*, 16(4), 351–367.
+-   Sinharay, S., Johnson, M. S., & Stern, H. S. (2006). Posterior predictive assessment of item response theory models. *Applied Psychological Measurement*, 30(4), 298–321.
+-   Sivula, T., Magnusson, M., Matamoros, A. A., & Vehtari, A. (2020). Uncertainty in Bayesian leave-one-out cross-validation based model comparison. *arXiv:2008.10296*.
+-   Spiegelhalter, D. J., Best, N. G., Carlin, B. P., & van der Linde, A. (2002). Bayesian measures of model complexity and fit. *Journal of the Royal Statistical Society: Series B*, 64(4), 583–639.
 -   Samejima, F. (1969). Estimation of latent ability using a response pattern of graded scores. *Psychometrika Monograph Supplement*, No. 17.
+-   Vehtari, A., Gelman, A., & Gabry, J. (2017). Practical Bayesian model evaluation using leave-one-out cross-validation and WAIC. *Statistics and Computing*, 27(5), 1413–1432.
 -   Vehtari, A., Gelman, A., Simpson, D., Carpenter, B., & Bürkner, P.-C. (2021). Rank-normalization, folding, and localization: An improved R̂ for assessing convergence of MCMC. *Bayesian Analysis*, 16, 667–718.
+-   Vehtari, A., Simpson, D., Gelman, A., Yao, Y., & Gabry, J. (2024). Pareto smoothed importance sampling. *Journal of Machine Learning Research*, 25(72), 1–58.
+-   Watanabe, S. (2010). Asymptotic equivalence of Bayes cross validation and widely applicable information criterion in singular learning theory. *Journal of Machine Learning Research*, 11, 3571–3594.
 -   Wright, S. B., Matlen, B. J., Baym, C. L., Ferrer, E., & Bunge, S. A. (2008). Neural correlates of fluid reasoning in children and adults. *Frontiers in Human Neuroscience*, 1(8), 1–8.
+-   Yao, Y., Vehtari, A., Simpson, D., & Gelman, A. (2018). Using stacking to average Bayesian predictive distributions. *Bayesian Analysis*, 13(3), 917–1007.
 -   Yu, Y., & Meng, X.-L. (2011). To center or not to center: That is not the question. *Journal of Computational and Graphical Statistics*, 20(3), 531–570.
+-   Zhang, J., & Stephens, M. A. (2009). A new and efficient estimation method for the generalized Pareto distribution. *Technometrics*, 51(3), 316–325.
 
 ------------------------------------------------------------------------
 
-*Document version: v10 (package 0.4). Authoritative architecture reference
+*Document version: v11 (package 0.4). Authoritative architecture reference
 for the irtree package.*
 
 *Earlier versions, in brief: v0.5 mixed-format nodes (`NodeBParams`),
@@ -1687,4 +1726,5 @@ for the irtree package.*
 residualization, missing covariates as parameters); v0.8 cross-node item
 correlation, `TruncNormalPrior`, `InverseWishartPrior`; v9 reconciliation of
 the a-weighted conditionals, pooling of shared parameters and hierarchical
-variances. v10 is described at the top of this document.*
+variances; v10 reconciliation with the 0.3 and 0.4 code. v11 is described
+at the top of this document.*

@@ -86,6 +86,11 @@ item_ids : tuple or None
     The researcher's own item identifiers, length I, aligned to the
     columns of Y.  Same role as ``person_ids``, one axis over.
 
+categories_start : int or None
+    The ``categories_start`` given to ``expand_data`` (0 or 1): the code of
+    the lowest observed category.  The sampler does not use it; simulated
+    data (``fit.simulate``) are returned in these codes.
+
 Missing covariate convention
 ----------------------------
 Missing covariate values are treated as parameters and sampled at each

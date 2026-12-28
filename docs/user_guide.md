@@ -1,6 +1,6 @@
 # irtree user guide
 
-How to specify, fit and read an IRTree model with irtree 0.4. The sections
+How to specify, fit, read, compare and check an IRTree model with irtree 0.4. The sections
 follow the order in which a model is built, which is also the order of Section 5
 of the paper. For derivations see [full_conditionals.md](full_conditionals.md);
 for the internal design see [architecture.md](architecture.md).
@@ -454,6 +454,16 @@ On Windows and macOS, a script that runs several chains must call `fit()` under
 
 ## 8. Reading the results
 
+| Question | Where |
+|---|---|
+| Did the chains converge? | [Convergence](#convergence) |
+| What are the estimates? | [Estimates and draws](#estimates-and-draws), [Logistic metric](#logistic-metric) |
+| Which model predicts better? | [Comparing models](#comparing-models) |
+| Could the model have produced the data? | [Checking the model](#checking-the-model) |
+
+Only the convergence verdict is computed when the fit ends. Everything else is
+computed when asked for.
+
 ### Convergence
 
 `fit()` prints a short verdict. The details are in tables:
@@ -693,6 +703,11 @@ fit.plot_posterior(["rho_1_2"])
 fit.plot_acf(["rho_1_2"])
 fit.report("model.html")                      # one self-contained HTML file
 ```
+
+The report covers convergence and the estimates. It adds LOO, WAIC and the
+marginal DIC when one of them was computed before, and never starts that
+computation by itself. The posterior predictive checks are not in the report:
+use `print(check)`, `check.table()` and `check.plot()`.
 
 ---
 

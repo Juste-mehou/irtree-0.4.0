@@ -104,6 +104,34 @@ fit = m.fit(chains=4, iters=3000, seed=42)
 `categories_start` has no default anywhere: say whether the categories are
 coded from 1 or from 0.
 
+### Comparing and checking models
+
+Two questions come after a fit. Which of several models predicts better
+(relative fit), and could the chosen model have produced the data at all
+(absolute fit)? Nothing is computed until you ask.
+
+```python
+rasch = (irtree.IRTree(tree=irtree.disengagement_tree(binary=True))
+           .data("responses.csv", categories_start=1, person_id="id")
+           .nodes([irtree.node("rasch"), irtree.node("rasch")])
+           .fit(chains=4, iters=3000, seed=42))
+
+# Relative fit: leave-one-person-out cross-validation, person traits integrated out
+cmp = irtree.compare({"Rasch": rasch, "2PL with covariates": fit})
+print(cmp)                    # difference per person, its standard and Monte Carlo errors, weights
+cmp.table(criteria="all")     # LOO, WAIC and marginal DIC on the deviance scale
+
+# Absolute fit: posterior predictive checks on 1,000 datasets simulated from the model
+check = fit.ppmc()
+print(check)                              # what stands out, by statistic and node
+check.plot("mantel_haenszel", node=2)     # item pairs that go together more than the model allows
+sims = fit.simulate(100)                  # the simulated datasets themselves
+```
+
+`compare()` refuses models that were not fitted to the same persons, categories
+and missing responses. The checks give no pass or fail label: they show which
+feature of the data the model does not reproduce.
+
 ### Guided specification
 
 `irtree.wizard()` asks the questions of the specification questionnaire
@@ -164,6 +192,11 @@ This package is tested along **three axes** (see `docs/TESTING.md`):
    an R IRTree implementation; a PISA 2022 disengagement study against its
    published estimates), including a probit→logit scale-bridging check.
 
+Model comparison and model checking are tested against known answers: the
+marginal likelihood against a fixed fine grid, the smoothing and k of LOO
+against ArviZ, LOO and DIC against a normal model with exact values, and the
+posterior predictive checks on simulated data whose defect is known.
+
 ```bash
 pytest -m fast                          # quick checks (seconds)
 pytest -m slow                          # recovery and long-chain checks (minutes)
@@ -180,7 +213,7 @@ headless for CI.
 
 ## Documentation
 
-- `docs/user_guide.md` — how to specify, fit and read a model (start here)
+- `docs/user_guide.md` — how to specify, fit, read, compare and check a model (start here)
 - `docs/architecture.md` — the design reference (sampler architecture, module map)
 - `docs/full_conditionals.md` — full derivation of every Gibbs/MH full conditional
 - `docs/TESTING.md` — the testing framework (three axes, tiers, coverage logic)

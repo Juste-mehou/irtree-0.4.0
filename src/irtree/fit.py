@@ -25,6 +25,12 @@ USAGE
     fit.report('output.html')      # self-contained HTML
     fig = fit.plot_trace()         # matplotlib Figure (no plt.show())
 
+    # Model fit, computed only when asked for:
+    fit.loo(); fit.waic(); fit.dic()   # relative fit of one model (irtree.model_comparison)
+    irtree.compare({"A": fit, "B": other})
+    fit.ppmc()                     # absolute fit: posterior predictive checks
+    fit.simulate()                 # the simulated datasets (irtree.predictive)
+
 PARALLEL CHAINS
 ---------------
 Multiple chains run in parallel via ``concurrent.futures.ProcessPoolExecutor``.
@@ -159,7 +165,8 @@ class IRTreeFit:
         chain had frozen, or the pure-Gibbs burn-in), not the argument.
     constraints : Constraints or None
         Sharing and correlation constraints used for the fit (needed again
-        to read the chain: to_logit(), loo(), waic(), dic()).
+        to read the chain: to_logit(), loo(), waic(), dic(), simulate(),
+        ppmc()).
     """
     results:     list
     data:        object   # PreparedData
