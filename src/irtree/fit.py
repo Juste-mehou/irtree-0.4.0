@@ -421,17 +421,18 @@ class IRTreeFit:
             self._loo_result = self._waic_result = self._dic_result = None
         return self._marginal
 
-    def _warn_if_not_converged(self) -> None:
-        """Fit criteria describe the posterior only if the chains reached it."""
+    def _warn_if_not_converged(self, what: str = "LOO, WAIC and DIC describe the posterior") -> None:
+        """Anything computed from the draws describes the posterior only if
+        the chains reached it."""
         try:
             status = self.diagnostics().summary_status
         except Exception:      # the diagnostics raise their own error elsewhere
             return
         if status == "FAIL":
             warnings.warn(
-                "The convergence diagnostics report FAIL for some parameters "
-                "(fit.diagnostics()).  LOO, WAIC and DIC describe the posterior "
-                "only when the chains have converged.", UserWarning, stacklevel=4)
+                f"The convergence diagnostics report FAIL for some parameters "
+                f"(fit.diagnostics()).  {what} only when the chains have "
+                f"converged.", UserWarning, stacklevel=4)
 
     def loo(self):
         """Leave-one-person-out cross-validation by PSIS (cached).
@@ -477,6 +478,81 @@ class IRTreeFit:
             from irtree.model_comparison import dic as _dic
             self._dic_result = _dic(self.marginal_log_lik())
         return self._dic_result
+
+    # ----------------------------------------------------------------
+    # Absolute fit: posterior predictive checks
+    # ----------------------------------------------------------------
+
+    def simulate(self, n: int = 1000, seed: int | None = 1):
+        """Datasets simulated from the fitted model, one per posterior draw.
+
+        Each dataset has the persons, items, covariate values and missing
+        responses of the real data.  It is simulated from the shared
+        parameters of one draw and a new trait vector for every person, drawn
+        from the population of that draw.  See :mod:`irtree.predictive`.
+
+        Parameters
+        ----------
+        n : int
+            Number of datasets (fewer when the chains hold fewer draws).
+        seed : int or None
+            Seed of the simulation; the default gives the same datasets at
+            every call.
+
+        Returns
+        -------
+        Simulations
+            ``sims[j]``: one dataset, persons by items, your category codes,
+            NaN where the response is missing.  ``sims.array``: all datasets.
+            ``sims.frame()``: a long table.  ``sims.node(r)``: the outcomes
+            at node r.  ``sims.observed``: the real data in the same layout.
+        """
+        from irtree.predictive import simulate as _simulate
+        self._warn_if_not_converged("Simulated data describe the fitted model")
+        return _simulate(self, n=n, seed=seed)
+
+    def ppmc(self, n: int = 1000, statistics=None, statistic=None, seed: int | None = 1,
+             bins: int = 5, min_items: int = 5, sims=None, progress: bool = True):
+        """Posterior predictive checks: could the model have produced these data?
+
+        Simulates ``n`` datasets (as :meth:`simulate`) and compares the real
+        data with them on statistics the model is not forced to reproduce:
+        biserial correlations and their spread, odds ratios and
+        Mantel-Haenszel statistics of item pairs at each node, odds ratios of
+        item pairs between nodes, and how often each person used each
+        category.  See :mod:`irtree.predictive`.
+
+        Parameters
+        ----------
+        n : int
+            Number of replicated datasets.
+        statistics : list[str] or None
+            Built-in statistics to compute (None: all; ``[]``: none).
+        statistic : function or dict[str, function], optional
+            Your own statistic: a function of one dataset (persons by items,
+            your category codes, NaN where missing) that returns a number or
+            an array.
+        seed : int or None
+        bins, min_items : int
+            The rest score is the share of 1s among the other items on which
+            the person reached the node, in ``bins`` equal intervals; persons
+            with fewer than ``min_items`` such items are left out.
+        sims : Simulations, optional
+            Datasets from :meth:`simulate` to check, in place of new ones.
+        progress : bool
+            Print the expected duration when it exceeds a few seconds.
+
+        Returns
+        -------
+        PPMC
+            ``print(check)`` or ``check.summary()``: what stands out.
+            ``check.table(name, node=)``: observed value, replicated median
+            and 90% interval, PPP-value.  ``check.plot(name, node=)``: figure.
+        """
+        from irtree.predictive import ppmc as _ppmc
+        self._warn_if_not_converged("Posterior predictive checks describe the fitted model")
+        return _ppmc(self, n=n, statistics=statistics, statistic=statistic, seed=seed,
+                     bins=bins, min_items=min_items, sims=sims, progress=progress)
 
     # ----------------------------------------------------------------
     # Plotting (no plt.show() anywhere)
