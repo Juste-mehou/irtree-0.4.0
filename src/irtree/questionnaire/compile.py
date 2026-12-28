@@ -373,7 +373,7 @@ OUTPUT_LINES = {
     "report": ['fit.report("irtree_report.html")'],
     "draws": ["draws = fit.draws()"],
     "to_logit": ["fit.to_logit()"],
-    "waic_loo": ["waic = fit.waic()", "loo = fit.loo()"],
+    "waic_loo": ["loo = fit.loo()", "waic = fit.waic()", "dic = fit.dic()"],
 }
 
 

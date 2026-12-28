@@ -30,7 +30,7 @@ Measured in a 2-core cloud workspace with reduced settings (2 chains × 2,000 it
 | Notebook / script | Step | Time (reduced settings) |
 |----|----|----|
 | 61 | Rasch tree fit / 2PL tree fit | 11 s / 13 s |
-| 61 | LOO for both models / HTML report | 4 s / 8 s |
+| 61 | Model comparison for both models (traits integrated out; LOO, WAIC, DIC) / HTML report | 23 s / 8 s |
 | 61a | lme4 A1 / B1 / A2 / B2 (one core) | run locally; written to `results/lme4_runtime_61.csv` |
 | 71 | one replication: S1 / S2 / S3 | 4.6 / 6.9 / 5.2 s |
 

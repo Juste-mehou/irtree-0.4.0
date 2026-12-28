@@ -4,8 +4,8 @@ tests/test_fit.py
 `fit.irtree_fit` is orchestration (the "none" column in the Axis-1 table): it
 produces nothing hand-verifiable in isolation, so it is checked by *invariants*
 through a tiny real fit — it runs, produces the right structure, is
-reproducible, and its downstream products (WAIC / LOO / summaries) are finite
-and well-shaped. These are not recovery tests (no coverage claim); they are the
+reproducible, and its downstream products (summaries, fit criteria) are
+well-shaped and consistent. These are not recovery tests (no coverage claim); they are the
 smallest checks that the wrapper wires the pieces together without breaking.
 
 Kept `fast` by using a tiny problem and very short chains.  Short chains
@@ -120,33 +120,22 @@ def test_fit_seed_changes_output():
 
 
 # ===========================================================================
-# WAIC / LOO — need a real fit, so tested here for finiteness & shape
-# (a correctness claim on WAIC belongs to recovery / external validation)
+# LOO / WAIC / DIC through the wrapper: the three criteria come from one
+# cached marginal table and agree on a correctly specified model.  Their
+# correctness is tested against known answers in test_marginal.py and
+# test_model_comparison.py.
 # ===========================================================================
 
-def test_waic_finite():
-    fit = _fit(n_iter=120)
-    if not hasattr(fit, "waic"):
-        pytest.skip("waic not exposed on IRTreeFit")
+def test_fit_criteria_share_one_table_and_agree():
+    fit = _fit(n_iter=220)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        w = fit.waic()
-    # WAICResult carries at least an elpd / waic scalar; assert finiteness of numbers
-    nums = [v for v in vars(w).values() if isinstance(v, (int, float))]
-    assert nums, "WAICResult exposed no scalar fields"
-    assert all(np.isfinite(v) for v in nums), f"WAIC has non-finite fields: {vars(w)}"
-
-
-def test_loo_finite():
-    fit = _fit(n_iter=120)
-    if not hasattr(fit, "loo"):
-        pytest.skip("loo not exposed on IRTreeFit")
-    with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
-        l = fit.loo()
-    nums = [v for v in vars(l).values() if isinstance(v, (int, float))]
-    assert nums, "LOOResult exposed no scalar fields"
-    assert all(np.isfinite(v) for v in nums), f"LOO has non-finite fields: {vars(l)}"
+        lo, wa, di = fit.loo(), fit.waic(), fit.dic()
+        assert fit.marginal_log_lik() is fit.marginal_log_lik()
+    # on the deviance scale the three estimate the same quantity
+    assert lo.looic == pytest.approx(wa.waic, abs=6.0)
+    assert lo.looic == pytest.approx(di.dic, abs=10.0)
+    assert len(lo.pointwise) == len(lo.k) == fit.data.n_persons
 
 
 # ===========================================================================

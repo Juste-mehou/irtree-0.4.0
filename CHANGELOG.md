@@ -6,6 +6,52 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed (model comparison: LOO, WAIC, DIC)
+- **`fit.loo()` and `fit.waic()` gave wrong numbers and are replaced.** They left
+  out one person at a time but used the likelihood given that person's sampled
+  trait, which is informed by the person's own responses. The estimates were too
+  optimistic, differences between models were unreliable, and the k diagnostic
+  could not exceed 0.5, so no warning appeared. On the verbal aggression data
+  the difference between the tree with discriminations and the Rasch tree was
+  reported as 13 to 44 in favor of discriminations depending on the run; it is
+  -3.9 (SE 10.6) with the new code, and -10.2 (SE 10.6) by 10-fold
+  cross-validation with refits. Any comparison made with the earlier versions
+  should be recomputed.
+- All criteria now use the **marginal likelihood**: person traits are integrated
+  out by adaptive Gauss-Hermite quadrature (`fit.marginal_log_lik()`,
+  `irtree.marginal_log_lik`; Merkle, Furr & Rabe-Hesketh, 2019). The prediction
+  target is a new person. Missing person covariate values are integrated out as
+  well; missing person-by-item covariate values and blocks of more than three
+  correlated dimensions raise an error.
+- `fit.loo()` is full PSIS-LOO (Vehtari et al., 2024): Zhang-Stephens k with its
+  threshold min(1 - 1/log10(S), 0.7), smoothed weights, the relative efficiency
+  of the draws, a standard error and a Monte Carlo error. The smoothing, k and
+  relative efficiency are checked against ArviZ.
+- `fit.waic()` uses the same table and warns when a person's penalty term
+  exceeds 0.4.
+- Result fields are renamed: `se_elpd` is `se`, `k_hats` is `k`, `n_warn` is
+  `n_high_k`, `LOOResult.loo` is `looic`; `mcse`, `r_eff`, `k_threshold` are new.
+
+### Added
+- `fit.dic()`: the marginal DIC (Spiegelhalter et al., 2002; Merkle et al.,
+  2019), labeled as such wherever it is shown. It is not comparable with a
+  conditional DIC.
+- `irtree.compare({"A": fit_a, "B": fit_b})`: models ordered by LOO, the
+  difference from the best model computed person by person with its standard
+  and Monte Carlo errors, stacking weights (Yao et al., 2018), and notes on how
+  to read the result. `table(criteria="all")` shows LOO, WAIC and DIC on the
+  deviance scale. Models fitted to different persons, observed categories or
+  missing responses are refused.
+- `irtree.psis`, `irtree.stacking_weights`, `irtree.loo`, `irtree.waic`,
+  `irtree.dic` (functions of the marginal table).
+
+### Removed
+- `irtree.loo_cv`, `irtree.compare_loo`, `irtree.compare_waic`, and the
+  functional `irtree.waic(results, data, ...)`. Use `fit.loo()`, `fit.waic()`
+  and `irtree.compare`. `compare_waic` ignored that both models were fitted to
+  the same persons; `compare_loo` accepted models with different numbers of
+  persons.
+
 ### Changed (convergence diagnostics)
 - **A parameter whose draws never change is a FAIL.** It was reported as PASS with
   R-hat 1 and the largest possible ESS, even when chains were stuck at different

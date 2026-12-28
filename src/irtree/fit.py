@@ -56,8 +56,9 @@ HTML REPORT
 -----------
 ``fit.report(path)`` writes a self-contained single-file HTML document
 with six sections (model summary, convergence, diagnostic table, flagged
-parameters, posterior summary, trace and autocorrelation), all plots
-embedded as base64 PNG, and no external dependencies.  The document can be emailed, posted, or archived.
+parameters, posterior summary, trace and autocorrelation) and, when a fit
+criterion was computed before, a seventh (LOO, WAIC and marginal DIC), all
+plots embedded as base64 PNG, and no external dependencies.  The document can be emailed, posted, or archived.
 """
 
 from __future__ import annotations
@@ -158,7 +159,7 @@ class IRTreeFit:
         chain had frozen, or the pure-Gibbs burn-in), not the argument.
     constraints : Constraints or None
         Sharing and correlation constraints used for the fit (needed again
-        by waic() / loo()).
+        to read the chain: to_logit(), loo(), waic(), dic()).
     """
     results:     list
     data:        object   # PreparedData
@@ -173,8 +174,10 @@ class IRTreeFit:
     # Private cache
     _diagnostic_report: object = field(default=None, repr=False)
     _posterior_summ:    object = field(default=None, repr=False)
+    _marginal:          object = field(default=None, repr=False)
     _waic_result:       object = field(default=None, repr=False)
     _loo_result:        object = field(default=None, repr=False)
+    _dic_result:        object = field(default=None, repr=False)
 
     # ----------------------------------------------------------------
     # Diagnostics
@@ -381,27 +384,99 @@ class IRTreeFit:
     # Model comparison
     # ----------------------------------------------------------------
 
-    def waic(self):
-        """Return WAICResult (cached)."""
-        if self._waic_result is None:
-            from irtree.posterior import waic as _waic
-            self._waic_result = _waic(
-                self.results, self.data, self.node_models,
-                spec=self.spec,
-                constraints=self.constraints,
-            )
-        return self._waic_result
+    def marginal_log_lik(self, points: int | None = None, workers: int | None = None,
+                         progress: bool = True):
+        """Marginal log-likelihood of every person at every draw (cached).
+
+        The table that :meth:`loo`, :meth:`waic` and :meth:`dic` are computed
+        from: person traits, and missing person covariate values, are
+        integrated out by adaptive Gauss-Hermite quadrature.  See
+        :mod:`irtree.marginal`.
+
+        Parameters
+        ----------
+        points : int or None
+            Quadrature points per dimension.  None (default) chooses among 7,
+            11 and 17: the smallest number whose results differ from the next
+            one's by less than 0.01.
+        workers : int or None
+            Processes used, one chain each.  None (default): as many as
+            there are chains and cores when the table takes more than a few
+            seconds; 1: no parallel processes.
+        progress : bool
+            Print the expected duration when it exceeds a few seconds.
+
+        Returns
+        -------
+        MarginalLogLik
+            ``.log_lik`` [chains, draws, persons], ``.points``, ``.change``.
+        """
+        if self._marginal is None or (points is not None and self._marginal.points != points):
+            from irtree.marginal import marginal_log_lik
+            self._warn_if_not_converged()
+            self._marginal = marginal_log_lik(
+                self.results, self.data, self.node_models, spec=self.spec,
+                constraints=self.constraints, priors=self.priors,
+                points=points, workers=workers, progress=progress)
+            self._loo_result = self._waic_result = self._dic_result = None
+        return self._marginal
+
+    def _warn_if_not_converged(self) -> None:
+        """Fit criteria describe the posterior only if the chains reached it."""
+        try:
+            status = self.diagnostics().summary_status
+        except Exception:      # the diagnostics raise their own error elsewhere
+            return
+        if status == "FAIL":
+            warnings.warn(
+                "The convergence diagnostics report FAIL for some parameters "
+                "(fit.diagnostics()).  LOO, WAIC and DIC describe the posterior "
+                "only when the chains have converged.", UserWarning, stacklevel=4)
 
     def loo(self):
-        """Return LOOResult (cached)."""
+        """Leave-one-person-out cross-validation by PSIS (cached).
+
+        How well the model predicts the responses of a person it has not
+        seen.  Returns a :class:`~irtree.model_comparison.LOOResult`:
+        ``elpd_loo`` (higher is better), its standard error ``se``, its Monte
+        Carlo error ``mcse``, ``p_loo``, and the Pareto ``k`` of every
+        person.  A warning is raised when some k exceed the threshold.
+        Compare models with :func:`irtree.compare`.
+        """
         if self._loo_result is None:
-            from irtree.posterior import loo_cv
-            self._loo_result = loo_cv(
-                self.results, self.data, self.node_models,
-                spec=self.spec,
-                constraints=self.constraints,
-            )
+            from irtree.model_comparison import _warn_unreliable
+            from irtree.model_comparison import loo as _loo
+            self._loo_result = _loo(self.marginal_log_lik())
+            _warn_unreliable(self._loo_result, "LOO")
         return self._loo_result
+
+    def waic(self):
+        """WAIC with the marginal likelihood (cached).
+
+        Returns a :class:`~irtree.model_comparison.WAICResult`.  WAIC
+        approximates LOO and has no diagnostic comparable to k; prefer
+        :meth:`loo`.
+        """
+        if self._waic_result is None:
+            from irtree.model_comparison import _warn_unreliable
+            from irtree.model_comparison import waic as _waic
+            self._waic_result = _waic(self.marginal_log_lik())
+            _warn_unreliable(self._waic_result, "WAIC")
+        return self._waic_result
+
+    def dic(self):
+        """Marginal DIC (cached).
+
+        Returns a :class:`~irtree.model_comparison.DICResult`.  The traits
+        are integrated out (Merkle, Furr & Rabe-Hesketh, 2019), with the
+        penalty of Spiegelhalter et al. (2002).  It is not comparable with a
+        conditional DIC, in which the traits count as parameters (the usual
+        output of BUGS, JAGS and Stan).
+        """
+        if self._dic_result is None:
+            from irtree.model_comparison import dic as _dic
+            self._dic_result = _dic(self.marginal_log_lik())
+        return self._dic_result
 
     # ----------------------------------------------------------------
     # Plotting (no plt.show() anywhere)
@@ -599,6 +674,9 @@ class IRTreeFit:
                                     interpretation, plus that parameter's trace + ACF)
           5. Posterior summary
           6. Trace & autocorrelation (per parameter, general run)
+          7. Model fit             (LOO, WAIC and marginal DIC; only if one of
+                                    loo(), waic(), dic() or
+                                    marginal_log_lik() was called before)
 
         Parameters
         ----------
@@ -671,6 +749,11 @@ class IRTreeFit:
             "6. Trace &amp; Autocorrelation",
             _note + _trace_acf_grid_html(self, _plot_cap),
         ))
+
+        # --- 7. Model fit: only when it was already asked for (the report
+        # never starts the integration over the traits by itself) ---
+        if self._marginal is not None:
+            sections.append(_html_section("7. Model Fit", _model_fit_html(self)))
 
         html = _wrap_html(
             title="IRTree Fit Report",
@@ -1042,6 +1125,37 @@ def _model_summary_html(fit: IRTreeFit) -> str:
     for k, v in rows:
         html += f"<tr><td>{k}</td><td>{v}</td></tr>\n"
     html += "</table>"
+    return html
+
+
+def _model_fit_html(fit: IRTreeFit) -> str:
+    """LOO, WAIC and marginal DIC of one model, from the cached marginal table."""
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")          # raised when first computed
+        lo, wa, di = fit.loo(), fit.waic(), fit.dic()
+    ml = fit._marginal
+    rows = [
+        ("LOO", f"{lo.elpd_loo:.1f}", f"{lo.se:.1f}", f"{lo.mcse:.2f}", f"{lo.looic:.1f}",
+         f"{lo.p_loo:.1f}",
+         f"{lo.n_high_k} of {len(lo.k)} persons with k above {lo.k_threshold:.2f}"),
+        ("WAIC", f"{wa.elpd_waic:.1f}", f"{wa.se:.1f}", f"{wa.mcse:.2f}", f"{wa.waic:.1f}",
+         f"{wa.p_waic:.1f}",
+         f"{wa.n_high_var} of {len(wa.pointwise)} persons with a penalty term above 0.4"),
+        ("DIC (marginal)", "–", "–", f"{di.mcse:.2f}", f"{di.dic:.1f}", f"{di.p_d:.1f}", "–"),
+    ]
+    html = ("<p>How well the model predicts the responses of a person it has not seen. "
+            "Person traits are integrated out "
+            f"({ml.points} quadrature points per dimension). These numbers are read "
+            "against another model fitted to the same data: "
+            "<code>irtree.compare({...})</code>.</p>"
+            "<table><tr><th>Criterion</th><th>elpd</th><th>SE</th><th>Monte Carlo error</th>"
+            "<th>Deviance scale</th><th>Effective parameters</th><th>Reliability</th></tr>\n")
+    for r in rows:
+        html += "<tr>" + "".join(f"<td>{v}</td>" for v in r) + "</tr>\n"
+    html += "</table>"
+    html += ("<p>elpd: higher is better. Deviance scale (−2 × elpd for LOO and WAIC): "
+             "lower is better. The Monte Carlo error of the DIC is on the deviance "
+             f"scale.</p><p>{di.note}</p>")
     return html
 
 

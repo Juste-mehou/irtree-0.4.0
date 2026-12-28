@@ -73,7 +73,8 @@ The "both / one / none" split is the map of this axis:
 | **constraints** | ✓ grouping / `node_to_group` | ✓ validation rejects illegal models |
 | **mcmc_adapt** | ✓ step-size moves the right direction | freezes after warmup |
 | **diagnostics** | ✓ R-hat / ESS on constructed input | — |
-| **posterior** | ✓ summaries / WAIC / LOO on constructed input; ✓ probit→logit conversion on known params (§9.3) | — |
+| **posterior** | ✓ summaries on constructed input; ✓ probit→logit conversion on known params (§9.3) | — |
+| **marginal, model_comparison** | ✓ marginal likelihood against a fixed fine grid; ✓ PSIS, k, relative efficiency and stacking against ArviZ values; ✓ LOO, WAIC and DIC against a normal model with exact answers; ✓ Monte Carlo error against replication | — |
 | **mcmc_sampler** | **none** — pure orchestration, nothing hand-verifiable in isolation | finiteness, reproducibility, MH liveness (all require a running chain) |
 
 Three populations fall out of that table, and naming them is the point of the
@@ -184,7 +185,8 @@ least work that still catches the bug:
 | **constraints** | groups, `node_to_group`, validation errors | **Yes — validation only** | **known errors** | Grouping arithmetic surfaces in recovery. The *validation* must be checked directly because a missing rejection is silent: assert it rejects a partial covariate declaration and a node in both a sharing and a correlation group. |
 | **mcmc_adapt** | `AdaptState`, step-size updates | **Yes — small** | **known direction** | Feed a run of accept/reject; assert Robbins-Monro moves the step the right way and freezes after warmup. No chain. |
 | **diagnostics** | R-hat, ESS | **Yes** | **constructed input** | Feed constructed chains with a known answer: identical chains → R-hat ≈ 1; deliberately divergent → R-hat large. No model fit. |
-| **posterior** | summaries, WAIC, LOO | **Yes** | **constructed input** | Feed a hand-made chain array; assert mean/interval/WAIC match the arithmetic. Separates "computes the summary right" from "did the chain converge". |
+| **posterior** | summaries | **Yes** | **constructed input** | Feed a hand-made chain array; assert mean/interval match the arithmetic. Separates "computes the summary right" from "did the chain converge". |
+| **marginal, model_comparison** | marginal likelihood table; LOO, WAIC, DIC, stacking | **Yes** | **known answers** | The integral against a fixed fine grid (and a grid over a missing covariate value); smoothing, k and stacking against stored ArviZ values; the criteria against a normal model whose exact LOO and DIC penalty are closed-form. A test that only checks finiteness is not accepted here: the earlier LOO passed such a test while being wrong. |
 | **likelihood** | cache scalars, `total` | **invariant only** | — | Cache-total-equals-sum and recompute-locality are its invariant checks; no standalone output. |
 | **gibbs_samplers** | draws | **the unit conditionals (§4.1)** | — | Its output check is the conditionals; no standalone invariant. |
 

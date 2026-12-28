@@ -100,7 +100,7 @@ OUTPUTS = {
     "report": "HTML report (fit.report())",
     "draws": "posterior draws as a DataFrame (fit.draws())",
     "to_logit": "logistic-equivalent estimates (fit.to_logit())",
-    "waic_loo": "WAIC and LOO (fit.waic(), fit.loo())",
+    "waic_loo": "LOO, WAIC and marginal DIC (fit.loo(), fit.waic(), fit.dic())",
 }
 
 

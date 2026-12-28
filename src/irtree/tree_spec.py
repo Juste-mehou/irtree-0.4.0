@@ -504,7 +504,7 @@ class IRTreeSpec:
 
         This is the **canonical source** for the dimension-to-nodes
         mapping.  The sampler, the default priors, the covariate groups and
-        the WAIC / LOO computation all read it.
+        the model comparison code all read it.
 
         Examples
         --------
