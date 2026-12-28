@@ -1,4 +1,4 @@
-"""WAIC / LOO rebuild the linear predictor the chain was drawn under.
+"""The chain is read back into the linear predictor it was drawn under.
 
 posterior._pointwise_log_lik_fast finds covariate columns by group label and
 covariate name, as the chain names them, so named, pooled and

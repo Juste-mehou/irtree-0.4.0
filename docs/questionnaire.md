@@ -745,8 +745,8 @@ conveniences.
   report (`fit.report(path, plot_params=...)`, first 50 parameters plotted, or
   a number, or all) · posterior table (`fit.summary()`, `fit.summary_df()`) ·
   posterior draws as a DataFrame (`fit.draws(params=, kind=, long=)`) ·
-  logistic-equivalent estimates (`fit.to_logit()`) · WAIC / LOO (`fit.waic()`,
-  `fit.loo()`)
+  logistic-equivalent estimates (`fit.to_logit()`) · LOO, WAIC and marginal DIC
+  (`fit.loo()`, `fit.waic()`, `fit.dic()`; compare fits with `irtree.compare`)
 - **Default:** console verdict and posterior table
 - **Asked when:** always
 - **Maps to:** the calls after `irtree_fit`

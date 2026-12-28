@@ -34,9 +34,9 @@ their sum.  It is a bookkeeping store, not an input to any update:
 
 MH acceptance ratios do not read the cache: each block evaluates the
 likelihood it needs directly, because a shared parameter changes several
-node terms at once.  WAIC and LOO do not use it either; they rebuild
-per-person log-likelihoods from the chain
-(posterior._pointwise_log_lik_fast).
+node terms at once.  Model comparison does not use it either: LOO, WAIC
+and DIC need the likelihood with the traits integrated out, rebuilt from
+the chain (irtree.marginal).
 
 INNER SUM
 ---------

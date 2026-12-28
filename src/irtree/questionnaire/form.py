@@ -39,7 +39,7 @@ from irtree.questionnaire.questions import (
 from irtree.questionnaire.schema import REQUIRED, AnswerError, Instance, Problem
 
 FORMAT = "irtree-questionnaire"
-_RESERVED = {"irtree", "IRTree", "node", "model", "tree", "fit", "diagnostics", "draws", "waic", "loo"}
+_RESERVED = {"irtree", "IRTree", "node", "model", "tree", "fit", "diagnostics", "draws", "waic", "loo", "dic"}
 
 
 def _sig(obj) -> str:

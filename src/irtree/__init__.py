@@ -88,6 +88,14 @@ from irtree.fit import (
 )
 
 # ---------------------------------------------------------------------------
+# Posterior summaries and information criteria
+# ---------------------------------------------------------------------------
+# ---------------------------------------------------------------------------
+# Model comparison (marginal likelihood: traits integrated out)
+# ---------------------------------------------------------------------------
+from irtree.marginal import MarginalLogLik, marginal_log_lik
+
+# ---------------------------------------------------------------------------
 # Sampler result type (returned by the low-level run_chain; also what
 # posterior/diagnostics consume)
 # ---------------------------------------------------------------------------
@@ -102,6 +110,18 @@ from irtree.mcmc_sampler import (
 from irtree.model import (
     IRTree,
     node,
+)
+from irtree.model_comparison import (
+    Comparison,
+    DICResult,
+    LOOResult,
+    WAICResult,
+    compare,
+    dic,
+    loo,
+    psis,
+    stacking_weights,
+    waic,
 )
 
 # ---------------------------------------------------------------------------
@@ -123,20 +143,10 @@ from irtree.node_models import (
     ProbitTwoPLNode,
     make_node,
 )
-
-# ---------------------------------------------------------------------------
-# Posterior summaries and information criteria
-# ---------------------------------------------------------------------------
 from irtree.posterior import (
-    LOOResult,
     PosteriorSummary,
-    WAICResult,
-    compare_loo,
-    compare_waic,
     credible_interval,
-    loo_cv,
     posterior_summary,
-    waic,
 )
 
 # ---------------------------------------------------------------------------
@@ -197,9 +207,11 @@ __all__ = [
     "rhat", "ess", "mcse", "acf", "geweke", "geweke_sweep", "geweke_zcrit",
     "GewekeSweepResult", "STATUS_LEGEND", "heidelberger_welch", "convergence_report", "console_summary",
     # posterior
-    "posterior_summary", "credible_interval", "waic", "loo_cv",
-    "compare_waic", "compare_loo",
-    "PosteriorSummary", "WAICResult", "LOOResult",
+    "posterior_summary", "credible_interval", "PosteriorSummary",
+    # model comparison
+    "marginal_log_lik", "MarginalLogLik", "loo", "waic", "dic", "compare",
+    "psis", "stacking_weights",
+    "LOOResult", "WAICResult", "DICResult", "Comparison",
     # fit
     "irtree_fit", "IRTreeFit",
     # high-level model object

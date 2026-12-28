@@ -600,7 +600,10 @@ irtree/                              # repository root
 │       ├── mcmc_adapt.py            # Layer 7: Robbins-Monro, evidence warm-up
 │       ├── progress.py              # progress reporting during a run
 │       ├── diagnostics.py           # Layer 8: R-hat, ESS, MCSE, Geweke, H-W, ACF, report object
-│       ├── posterior.py             # Layer 9: summaries, intervals, WAIC, LOO, logit rescaling
+│       ├── posterior.py             # Layer 9: summaries, intervals, logit rescaling
+│       ├── _chain_reader.py         # reads a stored draw back into node parameters, offsets, Σ_θ
+│       ├── marginal.py              # Layer 10: marginal log-likelihood (traits integrated out)
+│       ├── model_comparison.py      # Layer 10: PSIS-LOO, WAIC, marginal DIC, stacking, compare()
 │       └── fit.py                   # irtree_fit, IRTreeFit, plots, HTML report
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
@@ -905,8 +908,9 @@ class LikelihoodCache:
 | `log_node_lik(y_star, T_r, theta_r, b_r, node_model, a_r=None, c_r=None, offset=None)` | One node's log-likelihood, summed with `np.where(T_r, ·, 0)` |
 | `init_cache(...)`, `recompute_node(...)` | Build the cache; recompute one node in place |
 
-The cache serves the MH blocks, the stored log-likelihood trace and
-WAIC/LOO.
+The cache serves the MH blocks and the stored log-likelihood trace. Model
+comparison does not use it: it needs the likelihood with the traits
+integrated out (§11.1).
 
 ## 9.7 priors.py — Prior Specification
 
@@ -1079,8 +1083,8 @@ and `b.variance_1&3`; θ on a shared dimension gives `theta_2&3_p` and
 Covariate declarations on shared parameters are validated in `data_prep`
 (§9.2). `IRTreeSpec`, `node_models`, `likelihood` and `gibbs_samplers` are
 unaware of `Constraints`; it is consumed by the chain layout, the
-initialization, `run_chain`, and `waic`/`loo_cv` (which take the same
-`constraints`).
+initialization, `run_chain`, and `ChainReader` (which reads the chain back for
+`to_logit()` and model comparison, and takes the same `constraints`).
 
 ## 9.10 mcmc_sampler.py — Hybrid Gibbs/MH Sampler
 
@@ -1190,8 +1194,9 @@ X_missing_{p}_{k}, Q_missing_{i}_{k}, W_missing_{p}_{i}_{k}    missing features 
 ```
 
 All labels are 1-based. `fit.to_logit()` rebuilds this layout from the
-fit's specification to match columns to roles; `waic`/`loo_cv` look columns
-up by the same group labels, so they need the fit's `spec` and `constraints`.
+fit's specification to match columns to roles; `ChainReader` (§11.1) looks
+columns up by the same group labels, so model comparison needs the fit's
+`spec` and `constraints`.
 
 ## 9.11 mcmc_adapt.py — Step-Size Adaptation
 
@@ -1372,16 +1377,82 @@ difficulty with a large H-W half-width (caught by MCSE/SD).
 | `posterior_summary(results, param_names=None, hdi_level=0.95)` | Mean, SD, 2.5/50/97.5 percentiles, HDI and n_eff per parameter (vectorized) |
 | `summary_to_dataframe(summaries)` | pandas table |
 | `credible_interval(results, level=0.95, method="hdi")` | HDI or equal-tailed intervals |
-| `waic(results, data, node_models, spec=None, constraints=None)` | WAIC |
-| `loo_cv(results, data, node_models, spec=None, constraints=None)` | importance-sampling LOO with the Pareto k̂ diagnostic (weights not smoothed) |
-| `compare_waic`, `compare_loo` | Differences with standard errors |
 | `logit_scale_factors(param_names, data, spec, node_models, priors, constraints)` | Per-column logistic-equivalent factors (§2.3) |
 
-WAIC and LOO rebuild the per-draw linear predictor from the chain (covariate
-offsets included, missing covariates filled with each draw's imputed
-values) using the sampler's own covariate index and offset function. Always
-pass the `spec` and `constraints` used for the fit; `fit.waic()` and
-`fit.loo()` do this automatically.
+## 11.1 Model comparison: marginal.py and model_comparison.py
+
+Relative fit asks which of several models predicts a new person better. All
+criteria are computed from one table, the **marginal log-likelihood**: for
+draw s and person p,
+
+    log L_ps = log ∫ p(y_p | θ, ψ_s) N(θ; 0, Σ_s) dθ
+
+with ψ_s the parameters that persons share. The trait sampled for p is not
+used. It was informed by y_p, and a criterion that leaves person p out must
+not depend on it (Merkle, Furr & Rabe-Hesketh, 2019). The earlier
+implementation left persons out with the likelihood given the sampled trait;
+its estimates were too optimistic and its k diagnostic could not exceed 0.5.
+
+| Function | Purpose |
+|----|----|
+| `ChainReader(param_names, data, node_models, spec, constraints, priors)` | Finds the columns once; `node_params(row, r)`, `cov_params(row)`, `offset(r, params)`, `sigma(row)` rebuild one draw with the sampler's own covariate index and offset function |
+| `marginal_log_lik(results, data, node_models, spec, constraints, priors, points=None, tol=0.01, max_corr_dims=3)` | The table `[chains, draws, persons]`, and its row at the posterior means (`MarginalLogLik`) |
+| `loo(ml)` | PSIS-LOO: `elpd_loo`, `p_loo`, `se`, `mcse`, `k` per person (`LOOResult`) |
+| `waic(ml)` | WAIC with the same table (`WAICResult`) |
+| `dic(ml)` | Marginal DIC, Spiegelhalter penalty (`DICResult`) |
+| `psis(log_ratios, r_eff)` | Pareto smoothing of importance ratios, with k |
+| `stacking_weights(pointwise)` | Weights that maximize the LOO score of the mixture |
+| `compare(fits)` | Paired comparison of fitted models (`Comparison`) |
+
+**The integral.** Adaptive Gauss-Hermite quadrature (Merkle et al., Appendix
+C). The points of person p on dimension d are m_pd + s_pd x_q, with m_pd and
+s_pd the posterior mean and SD of the person's trait over the chain; the
+sampled traits only place the points. Under simple structure the likelihood
+is a product over dimensions, so it is evaluated on Q points per dimension;
+independent dimensions are integrated one at a time and a block of k
+correlated dimensions on the Q^k grid of the trait density. A block of more
+than three dimensions raises `NotImplementedError`. Q is the smallest of 7,
+11, 17 whose results differ from the next one's by less than 0.01 on the sums
+the criteria are built from, on up to 200 draws.
+
+**Missing covariates.** A missing person covariate value is sampled from the
+person's own responses, so it is integrated out too: with the fixed prior
+x ~ N(m, V) and B the coefficients of the person's missing values,
+θ + Bx ~ N(Bm1, Σ + V BBᵀ). Persons are grouped by which values are missing,
+because a value used by several dimensions correlates them for those persons.
+Missing item covariate values keep each draw's imputed values. Missing
+person-by-item covariate values raise `NotImplementedError`.
+
+**LOO.** Ratios 1/L_ps; relative efficiency of the draws per person from the
+ESS of L_ps; tail of min(0.2 S, 3 √(S / r_eff)) ratios; shape k by Zhang and
+Stephens (2009) with the shrinkage (Mk + 5)/(M + 10); smoothed ratios
+truncated at the largest raw ratio (Vehtari et al., 2024, Algorithm 1). k is
+unreliable above min(1 − 1/log₁₀ S, 0.7).
+
+**Uncertainty.** `se` = √(P × variance of the per-person values) is the
+sampling error of persons; two models are compared through their per-person
+differences (Vehtari, Gelman & Gabry, 2017, eq. 23, 24). `mcse` is the Monte
+Carlo error: each criterion's first-order terms are summed over persons within
+each draw, and the error of the mean of that series is computed from its
+effective sample size, which keeps the autocorrelation of the chain and the
+dependence between persons (who share the draws).
+
+**DIC.** D(ψ) = −2 Σ_p log L_p(ψ); p_D = mean D(ψ_s) − D(ψ̄); DIC = D(ψ̄) + 2p_D,
+with ψ̄ the posterior means of the chain's columns. The traits are not
+parameters, so p_D is near the number of shared parameters, and this DIC is
+not comparable with a conditional one.
+
+**compare().** Refuses models fitted to different persons, observed
+categories or missing responses (`observed_categories` rebuilds the category
+of each response from the pseudo-responses). Orders the models by `elpd_loo`;
+reports the paired difference from the best model, its standard and Monte
+Carlo errors, and stacking weights (Yao et al., 2018). WAIC and DIC are
+computed too and shown by `table(criteria="all")` on the deviance scale.
+
+Tests: `tests/test_marginal.py` (a fixed fine grid, including a grid over a
+missing covariate value) and `tests/test_model_comparison.py` (ArviZ values
+for smoothing, k, relative efficiency and stacking; a normal model with exact
+LOO and DIC penalty; the Monte Carlo error against replication).
 
 **Logistic-equivalent rescaling.** `fit.to_logit()` returns the posterior
 summary with each parameter multiplied by its factor (and a `factor`
@@ -1437,7 +1508,7 @@ fit = irtree.irtree_fit(
 | `summary(max_params=50)` | prints the posterior table |
 | `summary_df()`, `coef()`, `credible_interval(level, method)` | table, posterior means, intervals |
 | `to_logit()` | logistic-equivalent summary (§11) |
-| `waic()`, `loo()` | model comparison |
+| `marginal_log_lik()`, `loo()`, `waic()`, `dic()` | model comparison (§11.1); compare fits with `irtree.compare` |
 | `plot_trace(params, max_params=12)`, `plot_acf(params, lags, max_params=12)`, `plot_posterior(params, max_params=16)` | matplotlib Figures (no `plt.show()`, backend untouched) |
 | `report(path="irtree_report.html", plot_params="default")` | writes the HTML report |
 
@@ -1456,7 +1527,8 @@ fit = irtree.irtree_fit(
 | Node likelihoods | → | logit/GPCM/custom parameters, LogNormal slopes, correlations, Cowles step (MH) | `mcmc_sampler` `_mh_*` |
 | All of the above | → | `MCMCResult` per chain | `mcmc_sampler.run_chain` |
 | Chains | → | `DiagnosticReport` | `diagnostics` |
-| Chains | → | Summaries, intervals, WAIC, LOO, logit rescaling | `posterior` |
+| Chains | → | Summaries, intervals, logit rescaling | `posterior` |
+| Chains + data | → | Marginal log-likelihood table; LOO, WAIC, DIC; model comparison | `marginal`, `model_comparison` |
 | Everything | → | `IRTreeFit`, console verdict, plots, HTML report | `fit` |
 
 ------------------------------------------------------------------------

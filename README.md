@@ -144,7 +144,7 @@ answer, and `exit` to stop; calling `irtree.wizard()` again resumes.
 | **Covariates** | person (X), item (Q), person×item (W), entering any node; missing values drawn as parameters each iteration |
 | **Sharing / correlation** | share θ, b, a, c or covariate effects across nodes; correlated θ (all dimensions or chosen blocks), correlated b or a across nodes |
 | **Diagnostics** | R-hat, ESS, MCSE, ACF (one chain: Geweke, Heidelberger–Welch); HTML report (`fit.report()`) |
-| **Model comparison** | WAIC, LOO-CV |
+| **Model comparison** | `irtree.compare()`: leave-one-person-out cross-validation (PSIS-LOO) with paired differences and stacking weights; WAIC and marginal DIC; all with person traits integrated out |
 | **Logit scale** | `fit.to_logit()`: probit estimates rescaled to their logistic equivalents, per parameter role |
 
 ---

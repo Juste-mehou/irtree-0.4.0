@@ -533,18 +533,79 @@ fit.to_logit()
 
 ### Comparing models
 
-`fit.waic()` and `fit.loo()` leave out one person at a time.
+`irtree.compare()` compares fitted models on how well each predicts the
+responses of a person it has not seen.
 
 ```python
 rasch = (irtree.IRTree(tree=irtree.disengagement_tree())
          .data(responses, person_id="id", categories_start=1)
          .nodes([irtree.node("rasch"), irtree.node("rasch")])
          .fit(chains=4, iters=4000, seed=2026))
-irtree.compare_loo(rasch.loo(), fit.loo())    # positive delta_elpd: the second is better
+cmp = irtree.compare({"Rasch": rasch, "2PL": fit})
+print(cmp)                                    # the LOO comparison and how to read it
+cmp.table()                                   # the same as a data frame
 ```
 
-`loo()` uses importance sampling without Pareto smoothing. It reports a k value
-per person; estimates are unreliable for persons with k above 0.7.
+The models are ordered by leave-one-person-out cross-validation (PSIS-LOO),
+best first.
+
+| Column | Meaning |
+|---|---|
+| `elpd_loo`, `se` | the model's score (higher is better) and its standard error |
+| `elpd_diff`, `se_diff` | difference from the best model, computed person by person, and its standard error |
+| `mcse_diff` | Monte Carlo error of the difference |
+| `weight` | stacking weight: the share of the model in the mixture that predicts best |
+| `p_loo` | effective number of parameters |
+| `high_k` | persons whose LOO value is unreliable |
+
+How to read it:
+
+* A difference within two standard errors is not evidence for either model.
+  The printed notes say so.
+* The standard error reflects the sampling of persons, and the Monte Carlo
+  error the finite length of the chains. When the Monte Carlo error is not
+  small next to the standard error, run longer chains. Model comparison needs
+  longer chains than the estimates do.
+* `k` is computed for every person. Above its threshold (0.7 with 2,000 draws
+  or more), the LOO value of that person is unreliable, and a warning is
+  raised.
+
+The models must have been fitted to the same data: the same persons, the same
+observed categories and the same missing responses. `compare()` stops
+otherwise. A tree that treats omitted responses as a category cannot be
+compared with a tree that treats them as missing, because the two predict
+different data.
+
+**WAIC and DIC** are computed from the same table and shown on request, on the
+deviance scale (lower is better):
+
+```python
+cmp.table(criteria="all")                     # looic, waic, dic and their penalties
+```
+
+The DIC is the marginal version: person traits are integrated out (Merkle,
+Furr & Rabe-Hesketh, 2019), with the penalty of Spiegelhalter et al. (2002).
+Do not compare it with a conditional DIC, in which traits count as parameters
+(the usual output of BUGS, JAGS and Stan).
+
+**One model.** Each criterion is also a method of the fit:
+
+```python
+fit.loo()                                     # elpd_loo, se, mcse, p_loo, k per person
+fit.waic()
+fit.dic()
+```
+
+**What is computed.** All three criteria use the marginal likelihood: for each
+draw and person, the probability of the person's responses with the traits
+integrated out (`fit.marginal_log_lik()`). The trait sampled for a person is
+not used, because it was learned from that person's own responses. Missing
+person covariate values are integrated out for the same reason. The integral
+is computed by adaptive Gauss-Hermite quadrature, with 7, 11 or 17 points per
+dimension: the smallest number whose results differ from the next one's by
+less than 0.01. The table is computed once and kept, and nothing is computed
+until a criterion is asked for. Its cost grows with the number of persons,
+items and draws, and multiplies with the number of correlated dimensions.
 
 ### Plots and report
 
@@ -570,6 +631,7 @@ NumPy arrays. The draws are the same.
 | Sharing and correlation | `Constraints(b_shared=[[2, 3]], a_shared=, c_shared=, gamma_shared=, b_corr=, a_corr=, theta_corr=)` |
 | Priors | `build_default_priors(spec, nodes)`, then `.set(name, prior, node=None)` |
 | Run | `irtree_fit(data, spec, nodes, priors=, constraints=, n_iter=, n_chains=, warmup_mode=, n_warmup=, ...)` |
+| Compare | `marginal_log_lik(results, data, nodes, spec=, constraints=, priors=)`, then `loo(table)`, `waic(table)`, `dic(table)`; `compare(fits)` |
 
 ```python
 spec = irtree.disengagement_tree()
@@ -596,5 +658,7 @@ and returns the model with its program.
 | At a mixed node, item coefficients mix more slowly than at other nodes | #30 |
 | A custom node must depend on trait and location only through their difference | #29 |
 | Thresholds and steps can be shared across nodes but not correlated | |
+| LOO, WAIC and DIC integrate at most three correlated dimensions, and stop with an error beyond | |
+| LOO, WAIC and DIC do not support missing person-by-item covariate values | |
 
 The changes in each version are in [CHANGELOG.md](../CHANGELOG.md).
