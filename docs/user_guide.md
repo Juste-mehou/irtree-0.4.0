@@ -358,7 +358,7 @@ m.build()["priors"].summary()          # every prior in force, and its level
 | Name | Parameter | Default |
 |---|---|---|
 | `"theta"` | traits | N(0, σ²), σ² ~ inverse-gamma(1, 1); σ² = 1 on a dimension whose nodes all have discriminations |
-| `"b"` | locations, thresholds, steps | N(μ, τ²), μ ~ N(0, 5), τ² ~ inverse-gamma(1, 1), one μ and one τ² per location group |
+| `"b"` | locations, thresholds, steps | N(μ, τ²), μ ~ N(0, 5), τ² ~ inverse-gamma(1, 1), one μ and one τ² per location group (two of each at a mixed node) |
 | `"b.binary"`, `"b.poly"` | the same, for the binary and the polytomous items of a mixed node | as `"b"` |
 | `"a"` | discriminations | N(1, 0.5) truncated to a > 0 |
 | `"c"` | lower asymptotes | beta(5, 17) |
@@ -366,6 +366,11 @@ m.build()["priors"].summary()          # every prior in force, and its level
 | `"X_missing"`, `"Q_missing"`, `"W_missing"` | missing covariate values | N(0, 1) |
 | `"theta.correlation"` | trait correlations | LKJ(1) |
 | `"b.correlation"`, `"a.correlation"` | correlations declared with `.correlate()` | LKJ(1) |
+
+**Shared parameters.** Nodes that share a trait, a location, a discrimination or
+a coefficient have one parameter, so it has one prior. A prior set with `node=`
+on any one of them applies to all of them. Different priors on two of them are
+refused, because one parameter cannot have two priors.
 
 The second argument of every normal prior is a **variance**, not a standard
 deviation. For discriminations correlated across nodes, the variance of each
@@ -420,7 +425,9 @@ warns, and the column should be removed.
 Anything else is refused, with the accepted alternatives, when the prior is set
 or when the fit starts. In particular, bounds are refused on the prior of an
 estimated variance, on the correlations of three or more members, and on
-discriminations correlated across nodes (other than `lower=0`).
+discriminations correlated across nodes (other than `lower=0`). Discriminations
+correlated across nodes also need a `NormalPrior` or `TruncNormalPrior`, and a
+prior is refused at a node that does not have the parameter.
 
 **Scale.** On a dimension whose nodes all have discriminations, an estimated trait
 variance leaves the scale to the prior on the discriminations. The package warns.
@@ -534,7 +541,7 @@ the person, item or covariate, numbered from 1 in the order of the data.
 | `b_2_4_thresh_1`, `b_2_4_tau1` | first threshold or step of item 4, at a node with one format or a mixed node |
 | `a_2_4`, `c_2_4` | discrimination, lower asymptote |
 | `sigma2_1` | trait variance |
-| `b.mean_1`, `b.variance_1` | mean and variance of the locations |
+| `b.mean_1`, `b.variance_1` | mean and variance of the locations; at a mixed node `b.mean.binary_1`, `b.mean.poly_1`, `b.variance.binary_1`, `b.variance.poly_1` |
 | `b.mean.binary_1`, `b.mean.poly_1` | location means at a mixed node |
 | `rho_1_2` | correlation between dimensions 1 and 2 |
 | `b.rho_2_3`, `a.rho_2_3` | correlations of locations or discriminations |
