@@ -42,6 +42,7 @@ IG_ALPHA, IG_BETA = 4.0, 3.0      # InvGamma for estimated variances (mean 1)
 A_MEAN, A_VAR = 1.0, 0.5          # TruncNormal(1, 0.5) on (0, inf): package default
 C_ALPHA, C_BETA = 5.0, 17.0       # Beta(5, 17): package default
 COEF_VAR = 0.5                    # Normal(0, 0.5) for covariate coefficients
+MU_VAR = 0.5                      # Normal(0, 0.5) for the estimated location means
 LKJ_ETA = 1.0                     # LKJ(1): package default (uniform rho for D = 2)
 
 MODELS = {
@@ -87,7 +88,9 @@ def nodes_for(model):
 def add_priors(m):
     """Set the fitting prior on the IRTree model m, matching draw_prior exactly."""
     ig = irtree.InvGammaPrior(alpha=IG_ALPHA, beta=IG_BETA)
-    m.prior("b", irtree.NormalPrior(mean=0.0, variance=ig))
+    # location mean estimated at each node, as in the package default (whose N(0, 5)
+    # would often draw nodes that almost no person, or almost every person, passes)
+    m.prior("b", irtree.NormalPrior(mean=irtree.NormalPrior(mean=0.0, variance=MU_VAR), variance=ig))
     # theta variance: estimated (InvGamma) on slope-free dimensions only; on a
     # dimension whose nodes all have slopes it stays at the automatic sigma2 = 1.
     for r, nd in enumerate(m.node_models, start=1):
@@ -125,16 +128,17 @@ def draw_prior(model, P, I, rng):
     cov = np.array([[s2[0], rho * sd[0] * sd[1]], [rho * sd[0] * sd[1], s2[1]]])
     theta = rng.multivariate_normal(np.zeros(2), cov, size=P)
     tau2 = _inv_gamma(rng, size=2)                   # b-group variances
-    prm = dict(theta=theta, rho=rho, s2=s2, tau2=tau2)
+    mu_b = rng.normal(0, np.sqrt(MU_VAR), size=2)    # location mean of each node
+    prm = dict(theta=theta, rho=rho, s2=s2, tau2=tau2, mu_b=mu_b)
 
-    prm["b1"] = rng.normal(0, np.sqrt(tau2[0]), I)
+    prm["b1"] = rng.normal(mu_b[0], np.sqrt(tau2[0]), I)
     if model == "S2":
-        prm["thr"] = np.sort(rng.normal(0, np.sqrt(tau2[1]), (I, 2)), axis=1)
+        prm["thr"] = np.sort(rng.normal(mu_b[1], np.sqrt(tau2[1]), (I, 2)), axis=1)
         prm["kappa"] = rng.normal(0, np.sqrt(COEF_VAR))
         q = rng.normal(size=I)
         prm["Q"] = (q - q.mean())[:, None]
     else:
-        prm["b2"] = rng.normal(0, np.sqrt(tau2[1]), I)
+        prm["b2"] = rng.normal(mu_b[1], np.sqrt(tau2[1]), I)
     if model == "S1":
         prm["a2"] = _trunc_normal_a(rng, I)
         prm["beta"] = rng.normal(0, np.sqrt(COEF_VAR))
@@ -146,6 +150,7 @@ def draw_prior(model, P, I, rng):
         prm["c2"] = rng.beta(C_ALPHA, C_BETA, I)
 
     truth = {"rho_1_2": rho, "theta_1_1": theta[0, 0], "theta_2_1": theta[0, 1],
+             "b.mean_1": mu_b[0], "b.mean_2": mu_b[1],
              "b.variance_1": tau2[0], "b.variance_2": tau2[1], "b_1_1": prm["b1"][0]}
     if model != "S3":
         truth["sigma2_1"] = s2[0]
