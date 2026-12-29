@@ -413,11 +413,14 @@ warns, and the column should be removed.
 |---|---|---|
 | traits, locations, coefficients | `NormalPrior` without bounds | exact at probit nodes |
 | their variances | a number or `InvGammaPrior`; `HalfNormalPrior` also for `"theta"` | exact for `InvGammaPrior`, unless the parameters are correlated |
-| discriminations | `NormalPrior` or `TruncNormalPrior` with `lower=0`; `LogNormalPrior` | exact at binary probit nodes for the first two, Metropolis-Hastings for the third |
+| discriminations | `NormalPrior` or `TruncNormalPrior` with `lower=0` or higher, and an optional `upper`; `LogNormalPrior` | exact at binary probit nodes for the first two, Metropolis-Hastings for the third |
 | lower asymptotes | `BetaPrior` | exact at probit nodes |
-| correlations | `LKJPrior(eta)`, `InverseWishartPrior(scale, df)`, `FixedCorrelation(rho)`; for two members, also a `NormalPrior` or `BetaPrior` on (−1, 1) | Metropolis-Hastings; exact for the inverse-Wishart (not for discriminations) |
+| correlations | `LKJPrior(eta)` (with `lower` and `upper` for two members), `InverseWishartPrior(scale, df)`, `FixedCorrelation(rho)`; for two members, also a `NormalPrior` or `BetaPrior` on (−1, 1) | Metropolis-Hastings; exact for the inverse-Wishart (not for discriminations) |
 
-Anything else is refused when the prior is set, with the accepted alternatives.
+Anything else is refused, with the accepted alternatives, when the prior is set
+or when the fit starts. In particular, bounds are refused on the prior of an
+estimated variance, on the correlations of three or more members, and on
+discriminations correlated across nodes (other than `lower=0`).
 
 **Scale.** On a dimension whose nodes all have discriminations, an estimated trait
 variance leaves the scale to the prior on the discriminations. The package warns.

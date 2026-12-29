@@ -949,6 +949,49 @@ def _node_offset(r, params, cov_index, data, include=("x", "q", "w")):
     return offset
 
 
+def _start_inside(value: float, prior, lo_default=None, hi_default=None) -> float:
+    """``value`` when it lies strictly inside the prior's bounds, else a point
+    that does: the middle of two bounds, or half a unit above a single lower
+    bound.  A chain started outside the support would have to find it first."""
+    lo = getattr(prior, "lower", None)
+    hi = getattr(prior, "upper", None)
+    lo = lo_default if lo is None else (lo if lo_default is None else max(lo, lo_default))
+    hi = hi_default if hi is None else (hi if hi_default is None else min(hi, hi_default))
+    if (lo is None or value > lo) and (hi is None or value < hi):
+        return value
+    if lo is not None and hi is not None:
+        return 0.5 * (lo + hi)
+    return lo + 0.5 if lo is not None else hi - 0.5
+
+
+def _start_rho(spec) -> float:
+    """Starting value of a scalar correlation: 0, or a point inside the bounds."""
+    return 0.0 if isinstance(spec, InverseWishartPrior) else _start_inside(0.0, spec, -1.0, 1.0)
+
+
+def _start_corr(spec, G: int) -> np.ndarray:
+    """Starting matrix of an estimated G x G correlation (see _start_rho)."""
+    C = np.eye(G)
+    if G == 2:
+        C[0, 1] = C[1, 0] = _start_rho(spec)
+    return C
+
+
+def _refuse_bounds_on_correlated_slopes(priors, constraints, R: int) -> None:
+    """Correlated discriminations are a joint normal truncated at 0 only."""
+    if constraints is None:
+        return
+    a_groups = constraints.a_groups_for(R)
+    for cg in constraints.a_corr_groups_for(R):
+        for r in (r_ for g in cg for r_ in a_groups[g]):
+            pr = priors.resolve("a", r)
+            if getattr(pr, "lower", None) not in (None, 0) or getattr(pr, "upper", None) is not None:
+                raise NotImplementedError(
+                    f"The prior on 'a' at node {r + 1} has bounds ({pr!r}), but discriminations in "
+                    f"an a_corr group are only kept above 0; the bounds would be ignored. Use "
+                    f"lower=0 without upper, or remove the node from a_corr.")
+
+
 def _init_params(
     data:        PreparedData,
     node_models: list[NodeModel],
@@ -1122,7 +1165,7 @@ def _init_params(
     # --- a: one entry per group; None if group has no discrimination ---
     a_nodes_set   = set(priors._param_nodes.get("a", []))
     a_reps_init   = _con.a_representative_nodes(R)
-    a = [np.ones(I) if r in a_nodes_set else None
+    a = [np.full(I, _start_inside(1.0, priors.resolve("a", r))) if r in a_nodes_set else None
          for r in a_reps_init]
 
     # --- c: one entry per group; None if group has no guessing ---
@@ -1209,6 +1252,10 @@ def _init_params(
                 corr_matrix[d1, d2] = corr_matrix[d2, d1] = float(rho)
         else:
             corr_matrix = np.asarray(rho)
+    else:
+        for b_ in _theta_corr_blocks(constraints, D)[0]:
+            if len(b_) == 2:
+                corr_matrix[b_[0], b_[1]] = corr_matrix[b_[1], b_[0]] = _start_rho(corr_spec)
 
     # --- Covariate coefficients ---
     # Keyed to match the parameter each explains: beta per latent-dimension
@@ -1259,8 +1306,8 @@ def _init_params(
                 C = np.asarray(rho, dtype=np.float64)
             b_corr_matrices.append(C)
         else:
-            # InverseWishartPrior or LKJPrior: start at identity
-            b_corr_matrices.append(np.eye(G_cg))
+            # Start at identity, or inside the bounds of a bounded prior
+            b_corr_matrices.append(_start_corr(b_corr_spec_init, G_cg))
 
     # --- a.corr_matrix: one covariance/correlation matrix per a-corr group ---
     a_corr_groups_init = _con.a_corr_groups_for(R)
@@ -1276,7 +1323,7 @@ def _init_params(
                 C = np.asarray(rho, dtype=np.float64)
             a_corr_matrices.append(C)
         else:
-            a_corr_matrices.append(np.eye(G_cg))
+            a_corr_matrices.append(_start_corr(a_corr_spec_init, G_cg))
 
     # --- Q_working: working copy of item covariates with missing items to be sampled ---
     Q_working: np.ndarray | None = None
@@ -1783,18 +1830,21 @@ def _mh_correlation_vine(
 def _corr_log_prior_fn(spec):
     """Log prior density of a scalar correlation rho (two-member block).
 
-    LKJPrior(eta): (eta - 1) log(1 - rho^2).  A bounded NormalPrior /
+    LKJPrior(eta): (eta - 1) log(1 - rho^2), on its bounds if it has any.  A bounded NormalPrior /
     TruncNormalPrior: the Normal kernel on (lower, upper) (default (-1, 1)).
     A bounded BetaPrior: the Beta density of (rho - lower)/(upper - lower).
     Outside the bounds the density is -inf, so the Fisher-z step rejects.
     """
-    if isinstance(spec, LKJPrior):
-        eta = float(spec.eta)
-        return lambda rho: (eta - 1.0) * math.log(max(1.0 - rho * rho, 1e-14))
     lo = getattr(spec, "lower", None)
     hi = getattr(spec, "upper", None)
     lo = -1.0 if lo is None else max(float(lo), -1.0)
     hi = 1.0 if hi is None else min(float(hi), 1.0)
+    if isinstance(spec, LKJPrior):
+        eta = float(spec.eta)
+        if (lo, hi) == (-1.0, 1.0):
+            return lambda rho: (eta - 1.0) * math.log(max(1.0 - rho * rho, 1e-14))
+        return lambda rho: ((eta - 1.0) * math.log(max(1.0 - rho * rho, 1e-14))
+                            if lo < rho < hi else -np.inf)
     if isinstance(spec, (NormalPrior, TruncNormalPrior)):
         if isinstance(spec.variance, PriorSpec):
             raise NotImplementedError(
@@ -2172,6 +2222,7 @@ def run_chain(
     # at 0, so small slope variances are not pushed up).  Applied to a copy
     # of the priors; a user-set fixed or hierarchical variance is respected.
     priors = _effective_priors(priors, constraints, R)
+    _refuse_bounds_on_correlated_slopes(priors, constraints, R)
 
     param_names, offsets = _build_chain_layout(
         data, node_models, priors, spec=spec, constraints=constraints,
@@ -3080,6 +3131,7 @@ def run_chain(
                             float(getattr(_a_prior_tn, "variance", 0.5)),
                             _a_prior_tn.lower, rng, n_items=I,
                             offset=_offset, common=_common_a[r],
+                            upper=_a_prior_tn.upper,
                         )
                     else:
                         log_prior_fn = _resolve_a_prior_fn(r)
@@ -3327,6 +3379,7 @@ def run_chain(
                                 _a_var,
                                 _a_prior_tn.lower, rng, n_items=I,
                                 offset=_offset, common=_common_a[r],
+                                upper=_a_prior_tn.upper,
                             )
                         else:
                             log_prior_fn = _resolve_a_prior_fn(r)
@@ -3497,7 +3550,7 @@ def run_chain(
                 s2_a = 1.0 / (1.0 / v0 + sd2)
                 mu_a = s2_a * (m0 / v0 + sdz)
                 sd_a = np.sqrt(s2_a)
-                params["a"][g] = _gibbs.draw_slope(mu_a, sd_a, low, rng)
+                params["a"][g] = _gibbs.draw_slope(mu_a, sd_a, low, rng, getattr(_p, "upper", None))
             else:
                 parts   = _parts()
                 a_curr  = params["a"][g]

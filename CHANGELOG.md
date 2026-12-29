@@ -17,6 +17,17 @@ All notable changes to `irtree` are documented here. The format follows
 - `sample_Z` had the same problem for an unexpected response at a linear predictor
   beyond about 7.6; those cells are now redrawn in log space, as in `sample_Z_grm`.
 
+### Fixed (prior bounds that were accepted, then ignored)
+- The upper bound of a discrimination prior is now applied at probit nodes (2PL,
+  3PL, common slopes, slopes shared between nodes); only logit nodes used it.
+- `LKJPrior(eta, lower=, upper=)` now applies its bounds to a single correlation
+  (two traits, or two groups of locations or discriminations).
+- Chains start inside the bounds of these priors.
+- Now refused with an error, because the sampler does not apply them: bounds on
+  the prior of an estimated variance, `LKJPrior` bounds for three or more members,
+  correlation bounds that leave out all of (-1, 1), and bounds other than
+  `lower=0` on discriminations in an `a_corr` group.
+
 ### Added (warning for negative items)
 - Before sampling, a warning names each item whose outcome correlates negatively
   with the rest score of its node (Fisher z below -3), at nodes with item-specific

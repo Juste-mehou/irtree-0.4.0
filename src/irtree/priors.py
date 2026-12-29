@@ -81,6 +81,10 @@ draw is an exact truncated-Normal Gibbs step at probit nodes and an MH step
 with the truncated prior at logit/GPCM nodes.  At probit 3PL nodes "c" is
 an exact Beta Gibbs draw given the guessing indicators.
 
+Bounds the sampler cannot apply are refused: on the prior of an estimated
+variance, on an LKJPrior for more than two members, and on "a" (other than
+lower=0) when the discriminations are in an a_corr group.
+
 CORRELATION SPECIFICATION
 =========================
 Three correlation keys are supported, one per parameter type:
@@ -308,7 +312,7 @@ class LKJPrior(PriorSpec):
     Parameters
     ----------
     eta : float > 0.  Concentration parameter.  Default 1.0 (uniform).
-    lower, upper : Only meaningful for R=2 (scalar rho).  Ignored for R>2.
+    lower, upper : bounds on rho, for R=2 only.  Refused for R>2.
     """
     eta:   float = 1.0
     lower: float | None = None
@@ -326,7 +330,9 @@ class LKJPrior(PriorSpec):
         return f"LKJ(eta={self.eta}){self._bounds_str(self.lower, self.upper)}"
 
     def __repr__(self) -> str:
-        return f"LKJPrior(eta={self.eta})"
+        return (f"LKJPrior(eta={self.eta}"
+                f"{', lower=' + str(self.lower) if self.lower is not None else ''}"
+                f"{', upper=' + str(self.upper) if self.upper is not None else ''})")
 
 
 @dataclass
@@ -396,8 +402,8 @@ class HalfNormalPrior(PriorSpec):
     Parameters
     ----------
     scale : float > 0.  The HalfNormal scale parameter.
-    lower, upper : Optional bounds (rarely needed for a half-normal; included
-        for consistency with the rest of the prior API).
+    lower, upper : Not supported in a variance slot; Priors.set refuses them
+        (lower=0 changes nothing and is accepted).
 
     Usage
     -----
@@ -1080,7 +1086,7 @@ class Priors:
 
         Rules (identical for all three keys):
             InverseWishartPrior  — valid for any G; scale matrix validated if given.
-            LKJPrior             — valid for any G.
+            LKJPrior             — valid for any G; bounds only when G == 2.
             FixedCorrelation     — valid for any G.
             Bounded scalar prior — valid only when G == 2 (Fisher-z MH).
                                    NotImplementedError when G > 2.
@@ -1101,7 +1107,21 @@ class Priors:
                 )
             return
 
-        if is_lkj or is_fixed:
+        if is_fixed:
+            return
+
+        lo = getattr(prior_spec, "lower", None)
+        hi = getattr(prior_spec, "upper", None)
+        if (lo is not None and lo >= 1.0) or (hi is not None and hi <= -1.0):
+            raise ValueError(
+                f"The bounds of the prior on '{param}' (lower={lo}, upper={hi}) leave out every "
+                f"correlation in (-1, 1).")
+        if is_lkj:
+            if G is not None and G > 2 and ((lo is not None and lo > -1.0)
+                                            or (hi is not None and hi < 1.0)):
+                raise NotImplementedError(
+                    f"Bounds on the LKJPrior of '{param}' are only supported when G == 2 (one "
+                    f"correlation); got G={G}. Remove lower/upper.")
             return
 
         # Scalar-bounded prior (NormalPrior, BetaPrior, …) — Fisher-z MH path.
@@ -1122,8 +1142,6 @@ class Priors:
                 f"InverseWishartPrior.  Got: {type(prior_spec).__name__} with G={G}."
             )
         # G == 2 or G unknown — warn if bounds missing or outside (−1, 1)
-        lo = getattr(prior_spec, "lower", None)
-        hi = getattr(prior_spec, "upper", None)
         if lo is None or hi is None or lo < -1.0 or hi > 1.0:
             warnings.warn(
                 f"The prior on '{param}' has support outside (−1, 1).  "
@@ -1548,6 +1566,15 @@ def _check_sampler_support(param: str, prior_spec: PriorSpec) -> None:
                 f"The hyperprior on the mean of '{param}' must be an unbounded "
                 f"NormalPrior with a fixed mean and a positive variance, e.g. "
                 f"NormalPrior(mean=0, variance=5); got {mean!r}.")
+
+    vprior = getattr(prior_spec, "variance", None)
+    if isinstance(vprior, PriorSpec) and (getattr(vprior, "lower", None) not in (None, 0)
+                                          or getattr(vprior, "upper", None) is not None):
+        raise NotImplementedError(
+            f"Bounds on the prior of an estimated variance are not supported (got "
+            f"{vprior.display(param)} for '{param}'): the variance draws are unbounded, so the "
+            f"bounds would be ignored. Remove lower/upper, or choose parameters that put "
+            f"little mass where the variance should not go.")
 
     if param in _LOCATION_PARAMS:
         if not isinstance(prior_spec, (NormalPrior, TruncNormalPrior)):
