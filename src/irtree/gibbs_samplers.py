@@ -10,8 +10,8 @@ parameter they draw:
 
     NODE-LEVEL: binary probit      sample_Z, gibbs_a, gibbs_b
     CROSS-NODE: item parameters    gibbs_b_correlated_from_stats
-                                   (gibbs_a_correlated, gibbs_b_correlated_rng:
-                                    kept for compatibility, not used by run_chain)
+                                   (gibbs_b_correlated_rng: kept for
+                                    compatibility, not used by run_chain)
     NODE-LEVEL: polytomous GRM     sample_Z_grm, gibbs_thresholds_grm, truncnorm_draw
     NODE-LEVEL: 3PL Beguin-Glas    sample_U_3pl, gibbs_c_3pl
     HYPERPRIOR VARIANCES           gibbs_variance_invgamma (+ 2 aliases)
@@ -62,8 +62,8 @@ Cross-node item parameters (used when a_corr / b_corr groups are declared):
                               a b-corr group from pooled latent statistics
     gibbs_b_correlated_rng  — older form (first node of each group only);
                               computes its statistics, then calls the above
-    gibbs_a_correlated      — older joint rejection draw for a; run_chain now
-                              uses componentwise exact Gibbs (truncnorm_draw)
+    (a-corr groups are drawn inside run_chain: componentwise exact Gibbs with
+    truncnorm_draw)
 
 
 Cross-node trait sampling:
@@ -489,8 +489,7 @@ def gibbs_a(
 
     and the single draw is returned repeated over the I items.
 
-    Companion to :func:`gibbs_a_correlated` for the uncorrelated (single-node)
-    case. Requires a bounded NormalPrior or TruncNormalPrior on 'a' — any
+    For discriminations that are not in an a-correlation group. Requires a bounded NormalPrior or TruncNormalPrior on 'a' — any
     prior for which the augmented likelihood stays conjugate. The Albert–Chib
     augmentation gives, at a 2PL node,
 
@@ -1001,120 +1000,6 @@ def gibbs_b_variance(
 #   μ_i*  = Σ_i* × S_i
 #   b_i | Z, θ, Σ_b  ~  N_G(μ_i*, Σ_i*)
 # ===========================================================================
-
-# ---------------------------------------------------------------------------
-# CROSS-NODE DISCRIMINATION SAMPLER (TruncNormal prior path)
-# ---------------------------------------------------------------------------
-
-def gibbs_a_correlated(
-    Z_list:        list,
-    theta_list:    list,
-    b_list:        list,
-    T_list:        list,
-    row_idx_list:  list,
-    col_idx_list:  list,
-    Sigma_a:       np.ndarray,
-    mu_a:          np.ndarray,
-    rng:           np.random.Generator,
-    max_rejection: int = 200,
-) -> list:
-    """Gibbs draw for discrimination parameters across an a-correlation group.
-
-    Requires a bounded NormalPrior or TruncNormalPrior on 'a' — any prior
-    for which _a_prior_is_gibbs() returns True.  Both are conjugate with
-    the augmented Z likelihood (linear in a), giving a truncated-MVN full
-    conditional on the positive orthant.
-
-    DERIVATION
-    ----------
-    Given z_{p,i,r} = a_{i,r}·d_{p,i,r} + ε with d_{p,i,r} = θ_{p,r} − b_{i,r}:
-
-        S_{i,g_k}  = Σ_p T[p,i]·d_{p,i,r_k}·z_{p,i,r_k}
-        n_{i,g_k}  = Σ_p T[p,i]·d_{p,i,r_k}²
-
-        Λ_i   = diag(n_{i,g1}, ..., n_{i,gG})
-        Σ_i*  = (Σ_a⁻¹ + Λ_i)⁻¹
-        μ_i*  = Σ_i*(Σ_a⁻¹ μ_a + S_i)
-        a_i   ~  TruncMVN_+(μ_i*, Σ_i*)
-
-    Parameters
-    ----------
-    Z_list : list of ndarray [P, I]
-    theta_list : list of ndarray [P]
-    b_list : list of ndarray [I]
-    T_list, row_idx_list, col_idx_list : matching index arrays.
-    Sigma_a : ndarray [G, G]
-        Current covariance matrix for a (raw scale).
-    mu_a : ndarray [G]
-        Prior mean vector (e.g., np.full(G, 1.0) for discrimination).
-    rng : np.random.Generator
-    max_rejection : int
-        Maximum rejection draws per item before scalar fallback.
-
-    Returns
-    -------
-    list of ndarray [I]
-        Updated a arrays, one per group.
-    """
-    G = len(Z_list)
-    I = Z_list[0].shape[1]
-
-    Sigma_a_inv = np.linalg.inv(Sigma_a)
-    prior_term  = Sigma_a_inv @ mu_a  # [G]
-
-    S = np.zeros((I, G), dtype=np.float64)
-    N = np.zeros((I, G), dtype=np.float64)
-
-    for k in range(G):
-        Z_k     = Z_list[k]
-        theta_k = theta_list[k]
-        b_k     = b_list[k]
-        ri      = row_idx_list[k]
-        ci      = col_idx_list[k]
-
-        d_pi = theta_k[ri] - b_k[ci]
-        np.add.at(S[:, k], ci, d_pi * Z_k[ri, ci])
-        np.add.at(N[:, k], ci, d_pi ** 2)
-
-    # Batched over items (see gibbs_theta_correlated / gibbs_b_correlated_rng).
-    # The positive-orthant constraint is enforced by batched rejection: each
-    # sweep redraws only the items still outside the orthant.  Items that never
-    # land inside after max_rejection sweeps fall back to independent scalar
-    # truncated Normals, exactly as before.
-    #
-    # NOTE: draws via Cholesky rather than rng.multivariate_normal's SVD, so
-    # chains are statistically -- not bitwise -- equivalent to the old code.
-    A = np.broadcast_to(Sigma_a_inv, (I, G, G)).copy()
-    g_idx = np.arange(G)
-    A[:, g_idx, g_idx] += N
-
-    Sigma_post = np.linalg.inv(A)
-    Sigma_post = 0.5 * (Sigma_post + np.swapaxes(Sigma_post, -1, -2))
-    mu_post    = np.einsum('igh,ih->ig', Sigma_post, prior_term[None, :] + S)
-    L          = np.linalg.cholesky(Sigma_post)
-
-    new_a   = np.empty((I, G), dtype=np.float64)
-    pending = np.arange(I)
-    for _ in range(max_rejection):
-        if pending.size == 0:
-            break
-        eps  = rng.standard_normal((pending.size, G))
-        draw = mu_post[pending] + np.einsum('igh,ih->ig', L[pending], eps)
-        ok   = np.all(draw > 0.0, axis=1)
-        new_a[pending[ok]] = draw[ok]
-        pending = pending[~ok]
-
-    if pending.size:
-        sd     = np.sqrt(np.diagonal(Sigma_post[pending], axis1=-2, axis2=-1))
-        mu_f   = mu_post[pending]
-        lo_std = (0.0 - mu_f) / sd
-        p_lo   = _Phi(lo_std)
-        u      = p_lo + (1.0 - p_lo) * rng.uniform(size=mu_f.shape)
-        u      = np.clip(u, 1e-14, 1.0 - 1e-14)
-        new_a[pending] = mu_f + sd * _Phi_inv(u)
-
-    return [new_a[:, k].copy() for k in range(G)]
-
 
 # ---------------------------------------------------------------------------
 # CROSS-NODE DIFFICULTY SAMPLER
