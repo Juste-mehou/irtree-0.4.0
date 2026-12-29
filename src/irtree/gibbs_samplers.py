@@ -489,8 +489,8 @@ def gibbs_a(
 
     and the single draw is returned repeated over the I items.
 
-    For discriminations that are not in an a-correlation group. Requires a bounded NormalPrior or TruncNormalPrior on 'a' — any
-    prior for which the augmented likelihood stays conjugate. The Albert–Chib
+    For discriminations that are not in an a-correlation group. Requires a
+    bounded NormalPrior or TruncNormalPrior on 'a' — any prior for which the augmented likelihood stays conjugate. The Albert–Chib
     augmentation gives, at a 2PL node,
 
         z_{p,i} = a_i · d_{p,i} + ε,   d_{p,i} = θ_p − b_i,   ε ~ N(0, 1)
