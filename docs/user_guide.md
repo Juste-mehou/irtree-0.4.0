@@ -223,6 +223,14 @@ are shared.
 | `pseudo_item_outcomes` | graded response, partial credit | number of outcomes of each item, in the order of the items (a mixed node) |
 | `discrimination` | `"grm"` (default `False`), `"gpcm"` (default `True`) | one discrimination per item |
 
+Discriminations can only be positive. When an item relates negatively to the
+rest score of its node (persons higher on the trait defined by the other items
+tend to have lower outcomes on it), its discrimination is held near 0, and the
+package warns before sampling. The warning names the item and gives the
+correlation, not a cause: check the key, the wording and the content of the item,
+and whether it fits the dimension. Items are never recoded or removed. Nodes
+without item-specific discriminations are not checked.
+
 A mixed node, with six items of two outcomes and four of three:
 
 ```python
@@ -405,11 +413,14 @@ warns, and the column should be removed.
 |---|---|---|
 | traits, locations, coefficients | `NormalPrior` without bounds | exact at probit nodes |
 | their variances | a number or `InvGammaPrior`; `HalfNormalPrior` also for `"theta"` | exact for `InvGammaPrior`, unless the parameters are correlated |
-| discriminations | `NormalPrior` or `TruncNormalPrior` with `lower=0`; `LogNormalPrior` | exact at binary probit nodes for the first two, Metropolis-Hastings for the third |
+| discriminations | `NormalPrior` or `TruncNormalPrior` with `lower=0` or higher, and an optional `upper`; `LogNormalPrior` | exact at binary probit nodes for the first two, Metropolis-Hastings for the third |
 | lower asymptotes | `BetaPrior` | exact at probit nodes |
-| correlations | `LKJPrior(eta)`, `InverseWishartPrior(scale, df)`, `FixedCorrelation(rho)`; for two members, also a `NormalPrior` or `BetaPrior` on (−1, 1) | Metropolis-Hastings; exact for the inverse-Wishart (not for discriminations) |
+| correlations | `LKJPrior(eta)` (with `lower` and `upper` for two members), `InverseWishartPrior(scale, df)`, `FixedCorrelation(rho)`; for two members, also a `NormalPrior` or `BetaPrior` on (−1, 1) | Metropolis-Hastings; exact for the inverse-Wishart (not for discriminations) |
 
-Anything else is refused when the prior is set, with the accepted alternatives.
+Anything else is refused, with the accepted alternatives, when the prior is set
+or when the fit starts. In particular, bounds are refused on the prior of an
+estimated variance, on the correlations of three or more members, and on
+discriminations correlated across nodes (other than `lower=0`).
 
 **Scale.** On a dimension whose nodes all have discriminations, an estimated trait
 variance leaves the scale to the prior on the discriminations. The package warns.

@@ -721,7 +721,7 @@ $$\boxed{a_{ir} \mid Z, \theta, b \sim \mathcal{N}(\mu_{*}, v_{*}) \text{ trunca
 
 $$U \sim \mathrm{Uniform}\!\left(\Phi\!\left(\frac{0 - \mu_{*}}{\sqrt{v_{*}}}\right),\; 1\right), \qquad a_{ir} = \mu_{*} + \sqrt{v_{*}}\,\Phi^{-1}(U).$$
 
-No accept-reject needed. Vectorised across all $I$ items in a single numpy call. The procedure is identical for 2PL nodes (full $T_r$ index sets) and 3PL nodes (restricted to ability cells $T_{ab}$ where $U_{pir}=0$, exactly as the LogNormal MH branch uses).
+No accept-reject needed. Vectorised across all $I$ items in a single numpy call. The draw is computed in log space (`draw_slope`, built on `truncnorm_draw`). Computed directly, $\Phi(-\mu_*/\sqrt{v_*})$ rounds to 1 once $\mu_*$ is more than about 7.6 standard deviations below 0, which happens when an item relates negatively to the trait that the other items define; the draw could then fall below 0. The procedure is identical for 2PL nodes (full $T_r$ index sets) and 3PL nodes (restricted to ability cells $T_{ab}$ where $U_{pir}=0$, exactly as the LogNormal MH branch uses).
 
 **With covariates.** When covariates are active the ability predictor is
 $d_{pir} = \theta_{pr} - b_{ir} + \text{offset}_{pir}$ (raw offset, since `gibbs_a`

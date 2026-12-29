@@ -628,7 +628,7 @@ irtree/                              # repository root
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
 │   ├── conftest.py
-│   └── test_*.py                    # 43 files, one per module or capability
+│   └── test_*.py                    # 45 files, one per module or capability
 ├── notebooks/
 │   └── tests/                       # the inspectable test notebooks (00–50)
 └── replication/                     # the runs behind Sections 6 and 7 of the paper
@@ -1026,7 +1026,10 @@ InverseWishartPrior(scale=None, df=None); InverseWishartPrior.vague(G)
     priors (θ, b, `b.binary`, `b.poly`, β, κ, γ) are unbounded Normals, θ's
     mean is 0, an estimated variance is InvGamma (HalfNormal also for θ);
     missing-covariate priors have a fixed mean and variance; slopes take a
-    bounded Normal/TruncNormal (Gibbs) or an unbounded LogNormal (MH);
+    bounded Normal/TruncNormal (Gibbs) or an unbounded LogNormal (MH), with
+    both bounds applied (only `lower=0` in an `a_corr` group); `LKJPrior`
+    bounds apply to two members and are refused for more; bounds on the prior
+    of an estimated variance are refused;
     guessing takes a Beta on (0, 1). Anything else raises at `set()` time
     with the supported alternatives, rather than running a different
     model. A non-zero b mean is used by every b update (node-level, pooled,

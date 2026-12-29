@@ -6,6 +6,33 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (discriminations below their bound)
+- **Probit discriminations could be drawn below 0.** When an item relates
+  negatively to the trait that the other items define, the untruncated mean of its
+  slope can lie more than about 7.6 standard deviations below 0. The inverse CDF
+  then rounded to 1, and the clipped draw fell below the bound of the prior,
+  without a warning. 2PL and 3PL nodes, common slopes and slopes shared between
+  nodes now draw in log space (`gibbs_samplers.draw_slope`). Fits without such
+  items target the same posterior; chains from the same seed can differ slightly.
+- `sample_Z` had the same problem for an unexpected response at a linear predictor
+  beyond about 7.6; those cells are now redrawn in log space, as in `sample_Z_grm`.
+
+### Fixed (prior bounds that were accepted, then ignored)
+- The upper bound of a discrimination prior is now applied at probit nodes (2PL,
+  3PL, common slopes, slopes shared between nodes); only logit nodes used it.
+- `LKJPrior(eta, lower=, upper=)` now applies its bounds to a single correlation
+  (two traits, or two groups of locations or discriminations).
+- Chains start inside the bounds of these priors.
+- Now refused with an error, because the sampler does not apply them: bounds on
+  the prior of an estimated variance, `LKJPrior` bounds for three or more members,
+  correlation bounds that leave out all of (-1, 1), and bounds other than
+  `lower=0` on discriminations in an `a_corr` group.
+
+### Added (warning for negative items)
+- Before sampling, a warning names each item whose outcome correlates negatively
+  with the rest score of its node (Fisher z below -3), at nodes with item-specific
+  discriminations. It gives no cause and changes nothing: the data show the
+  direction of the relation, not whether an item is miskeyed.
 ### Changed (notebooks: estimated location mean, model fit)
 - 61 (verbal aggression workflow): no intercept column, which repeated the
   estimated location mean and left only their sum identified; the location means

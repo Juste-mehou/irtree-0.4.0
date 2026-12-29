@@ -567,6 +567,8 @@ tests/
                              #   normal model with exact values; Monte Carlo error vs replication [done]
   test_ppmc.py               # Axis 1 output: simulator vs the harness simulator; statistics vs
                              #   direct loops; simulated data with a known defect                [done]
+  test_negative_items.py     # Axis 1 output: slope draws far below their bound; warning for items
+                             #   that relate negatively to their node's trait                   [done]
   test_recovery.py           # Axis 2, @pytest.mark.slow (parametrized over groups A/B/C)        [to write]
 ```
 

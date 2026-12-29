@@ -45,6 +45,7 @@ Polytomous GRM (Johnson & Albert 1999):
                               category indicators allow (run_chain precedes
                               it with a Cowles step, Z integrated out)
     truncnorm_draw          — tail-stable truncated Normal (log-space inverse CDF)
+    draw_slope              — the same for discriminations, kept inside the prior bounds
 
 3PL Beguin-Glas (Beguin & Glas 2001):
     sample_U_3pl            — guessing-mode indicator draw
@@ -259,7 +260,16 @@ def sample_Z(
     U = rng.uniform(lo, hi)
     U = np.clip(U, 1e-14, 1.0 - 1e-14)
 
-    Z[row_idx, col_idx] = eta + _Phi_inv(U)
+    z_rel = eta + _Phi_inv(U)
+    # Beyond ~7.6 sd the clip above puts the draw on the wrong side of 0.
+    # Redraw those cells in log space, as sample_Z_grm does; the random stream
+    # of every other cell is unchanged.
+    far = np.where(y_pos, z_rel < 0.0, z_rel > 0.0)
+    if np.any(far):
+        z_rel[far] = truncnorm_draw(eta[far], 1.0,
+                                    np.where(y_pos[far], 0.0, -np.inf),
+                                    np.where(y_pos[far], np.inf, 0.0), rng)
+    Z[row_idx, col_idx] = z_rel
     return Z
 
 # ===========================================================================
@@ -466,6 +476,7 @@ def gibbs_a(
     n_items:     int | None = None,
     offset:      np.ndarray | None = None,
     common:      bool = False,
+    upper:       float | None = None,
 ) -> np.ndarray:
     """Exact Gibbs draw for per-item discrimination a_i at one node.
 
@@ -486,14 +497,16 @@ def gibbs_a(
         z_{p,i} = a_i · d_{p,i} + ε,   d_{p,i} = θ_p − b_i,   ε ~ N(0, 1)
 
     which is *linear in a_i*, so each a_i has a Normal full conditional,
-    truncated to [lower, ∞) by the prior's support:
+    truncated to (lower, upper) by the prior's support:
 
         σ*²_i = 1 / (1/variance + Σ_p d_{p,i}²)
         μ*_i  = σ*²_i · (mean/variance + Σ_p d_{p,i} z_{p,i})
-        a_i   ~  TruncNormal(μ*_i, σ*²_i, lower)
+        a_i   ~  TruncNormal(μ*_i, σ*²_i, lower, upper)
 
-    The draw is fully vectorized across items via inverse-CDF sampling: all I
-    items are drawn in one call, no per-item loop, no accept/reject.
+    The draw is fully vectorized across items (:func:`draw_slope`): all I
+    items are drawn in one call, no per-item loop, no accept/reject.  It stays
+    above ``lower`` however far below it μ*_i lies, which happens when an item
+    relates negatively to the trait that the other items define.
 
     Only the cells enumerated by (row_idx, col_idx) contribute: at a 2PL
     node every relevant cell, at a 3PL node only the cells with U = 0 (where
@@ -524,6 +537,8 @@ def gibbs_a(
         d_pi = θ_p − b_i + offset_pi.
     common : bool
         One slope shared by all items (see above).
+    upper : float or None
+        Upper truncation bound.  None (default) means unbounded above.
 
     Returns
     -------
@@ -552,10 +567,7 @@ def gibbs_a(
     mu_star   = sig2_star * (mean / variance + sum_dz)
     sd_star   = np.sqrt(sig2_star)
 
-    lo_std = (-np.inf if lower is None else lower - mu_star) / sd_star
-    U = _Phi(lo_std) + (1.0 - _Phi(lo_std)) * rng.uniform(size=len(mu_star))
-    U = np.clip(U, 1e-14, 1.0 - 1e-14)
-    draw = mu_star + sd_star * _Phi_inv(U)
+    draw = draw_slope(mu_star, sd_star, lower, rng, upper)
     return np.full(I, draw[0]) if common else draw
 
 # ---------------------------------------------------------------------------
@@ -681,6 +693,26 @@ def truncnorm_draw(mu, sd, lo, hi, rng):
     x = np.clip(x, a2, b2)
     x = np.where(flip, -x, x)
     return mu + sd * x
+
+
+def draw_slope(mu, sd, lower, rng, upper=None):
+    """Draw discriminations from N(mu, sd^2) truncated to (lower, upper).
+
+    Drawn in log space (:func:`truncnorm_draw`).  A linear-space inverse CDF
+    fails when mu is more than ~7.6 sd below ``lower``: Phi((lower - mu)/sd)
+    rounds to 1, and a clipped uniform then returns a value below ``lower``.
+    ``None`` means no bound on that side.  mu + sd * x can round to a bound,
+    so the result is held at the nearest float inside (a > 0 is needed by
+    every block that takes log a or divides by a).
+    """
+    lo = -np.inf if lower is None else float(lower)
+    hi = np.inf if upper is None else float(upper)
+    draw = truncnorm_draw(mu, sd, lo, hi, rng)
+    if lower is not None:
+        draw = np.maximum(draw, np.nextafter(lo, np.inf))
+    if upper is not None:
+        draw = np.minimum(draw, np.nextafter(hi, -np.inf))
+    return draw
 
 
 def gibbs_thresholds_grm(
