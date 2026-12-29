@@ -6,6 +6,22 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed (notebooks: estimated location mean, model fit)
+- 61 (verbal aggression workflow): no intercept column, which repeated the
+  estimated location mean and left only their sum identified; the location means
+  are compared with the glmer intercepts, sign reversed. New steps compare the
+  Rasch tree with the tree with discriminations by LOO, WAIC and marginal DIC,
+  and check both with `fit.ppmc()`.
+- 50 (cross-check): the one- and two-dimensional verbal aggression trees have the
+  same prior on `b`; the PISA models estimate the location mean of node 1, which
+  is the published intercept with the sign reversed (it was fixed at 0).
+- 71 and `sbc_models.py` (simulation-based calibration): the location mean is
+  drawn from its prior, estimated and tracked at both nodes. Delete any earlier
+  `results/sbc_ranks.csv` before running.
+- 31 (location and centering): fixes the location mean at 0 explicitly, since the
+  package now estimates it, and shows that the default gives the same answer as
+  an explicit intercept.
+
 ### Documentation
 - README: a "Comparing and checking models" example; the capability table and
   the correctness section cover model comparison and model checking.
@@ -43,7 +59,7 @@ All notable changes to `irtree` are documented here. The format follows
   could not exceed 0.5, so no warning appeared. On the verbal aggression data
   the difference between the tree with discriminations and the Rasch tree was
   reported as 13 to 44 in favor of discriminations depending on the run; it is
-  -3.9 (SE 10.6) with the new code, and -10.2 (SE 10.6) by 10-fold
+  -3.8 (SE 10.6) with the new code, and -10.2 (SE 10.6) by 10-fold
   cross-validation with refits. Any comparison made with the earlier versions
   should be recomputed.
 - All criteria now use the **marginal likelihood**: person traits are integrated
