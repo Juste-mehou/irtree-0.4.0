@@ -330,6 +330,7 @@ class IRTree:
         seed: int | None = 42,
         thin: int = 1,
         warm_start: bool = True,
+        starts: str = "spread",
         chain_dtype: str = "float32",
         workers: int | None = None,
         progress: bool = True,
@@ -344,7 +345,8 @@ class IRTree:
         :func:`irtree.irtree_fit` for the chosen mode (evidence mode: an
         optional cap, or the burn-in of a pure-Gibbs model; fixed mode: the
         warm-up length).  ``min_keep`` is the evidence-mode number of kept
-        draws per chain.  Remaining keyword arguments pass through to
+        draws per chain.  ``starts="spread"`` gives every chain after the
+        first its own starting values (``"same"``: one set for all).  Remaining keyword arguments pass through to
         :func:`irtree.irtree_fit`.
         """
         from irtree.fit import irtree_fit  # local import: fit pulls heavier deps
@@ -383,6 +385,7 @@ class IRTree:
             seed=seed,
             thin_by=thin,
             warm_start=warm_start,
+            starts=starts,
             chain_dtype=chain_dtype,
             max_workers=workers,
             progress=progress,

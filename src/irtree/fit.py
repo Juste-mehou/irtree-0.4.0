@@ -896,6 +896,7 @@ def irtree_fit(
     n_chains:        int   = 4,
     seed:            int | None = 42,
     warm_start:      bool  = True,
+    starts:          str   = "spread",
     chain_dtype:     str   = "float32",
     thin_by:         int   = 1,
     categories_start: int | None = None,
@@ -968,6 +969,13 @@ def irtree_fit(
         If True (default), initialise item difficulties and thresholds from
         the empirical response proportions (probit quantiles), instead of
         zeros / evenly spaced values, to shorten the initial transient.
+    starts : str
+        ``"spread"`` (default): chain 1 starts from the values above, and each
+        later chain from these values moved at random (levels, discriminations,
+        variances, correlations, coefficients; see :mod:`irtree.starts`).
+        R-hat can reveal chains that have not forgotten where they started
+        only when they start in different places.
+        ``"same"``: every chain starts from the same values, as before.
     chain_dtype : str
         ``'float32'`` (default, 2× memory savings) or ``'float64'``.
     thin_by : int
@@ -1017,6 +1025,9 @@ def irtree_fit(
     from irtree.data_prep import PreparedData, expand_data
     from irtree.priors import build_default_priors
 
+    if starts not in ("spread", "same"):
+        raise ValueError(f"starts must be 'spread' or 'same'; got {starts!r}.")
+
     # --- Expand data if a raw array was passed ---
     if isinstance(data, PreparedData):
         prepared = data
@@ -1051,6 +1062,7 @@ def irtree_fit(
             min_keep    = min_keep,
             seed        = seeds[c],
             warm_start  = warm_start,
+            spread_starts = starts == "spread" and c > 0,
             chain_dtype = chain_dtype,
             thin_by     = thin_by,
             spec        = spec,

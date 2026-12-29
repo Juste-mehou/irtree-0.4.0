@@ -292,10 +292,18 @@ def test_biserial_and_category_counts_against_loops():
     np.testing.assert_array_equal(counts[2], [1, 2, 0, 0, 0])
 
 
-def test_ppp_is_the_share_of_replications_at_least_the_observed():
+def test_ppp_is_the_share_of_replications_above_the_observed_with_ties_counted_half():
     st = pp._Stat("x", {"element": np.arange(3)}, np.array([0.5, 2.0, np.nan]),
                   np.array([[0.0, 1.0, 1.0], [1.0, 2.0, 1.0], [2.0, 3.0, 1.0], [3.0, np.nan, 1.0]]))
-    np.testing.assert_allclose(st.ppp(), [0.75, 2 / 3, np.nan])
+    np.testing.assert_allclose(st.ppp(), [0.75, 0.5, np.nan])
+
+
+def test_ppp_of_a_statistic_at_its_lowest_value_is_not_extreme():
+    """An observed odds ratio of 0 cannot be exceeded from below: every
+    replication is at least as large, whatever the model."""
+    st = pp._Stat("x", {"element": np.arange(1)}, np.array([0.0]),
+                  np.array([[0.0], [0.0], [0.0], [2.0]]))
+    np.testing.assert_allclose(st.ppp(), [0.625])
 
 
 # ---------------------------------------------------------------------------
@@ -382,7 +390,8 @@ def test_custom_statistics_and_given_simulations(correct):
     t = chk.table("rapid_share")
     assert t["observed"].iloc[0] == pytest.approx(np.nanmean(Y == 1))
     reps = np.array([np.nanmean(sims[j] == 1) for j in range(40)])
-    assert t["ppp"].iloc[0] == pytest.approx(np.mean(reps >= np.nanmean(Y == 1)))
+    assert t["ppp"].iloc[0] == pytest.approx(
+        np.mean(reps > np.nanmean(Y == 1)) + 0.5 * np.mean(reps == np.nanmean(Y == 1)))
     assert _quiet(fit.ppmc, 20, statistics=[], statistic=rapid_share).names == ["rapid_share"]
 
     with pytest.raises(ValueError, match="same number"):

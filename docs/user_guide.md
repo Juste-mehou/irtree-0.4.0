@@ -444,6 +444,7 @@ fit = m.fit(chains=4, iters=4000, seed=2026)
 | `thin` | 1 | keep every `thin`-th draw |
 | `workers` | one per chain, up to the number of cores | parallel processes |
 | `warm_start` | `True` | start the locations from the observed proportions |
+| `starts` | `"spread"` | give each chain after the first its own starting values, so that R-hat can show whether the chains have forgotten them; `"same"` starts all chains alike |
 | `chain_dtype` | `"float32"` | `"float64"` stores the draws in double precision |
 | `progress`, `print_every` | `True`, about ten reports | with one chain, a progress line; with several, a line as each finishes |
 
@@ -662,7 +663,7 @@ How to read it:
 
 * The table gives, for each item or pair, the observed value, the median and
   90% interval of the simulated values, and the PPP-value: the share of
-  simulated datasets whose value is at least the observed one. Near 0, the
+  simulated datasets whose value is larger than the observed one (ties count half). Near 0, the
   observed value is above what the model produces; near 1, below.
 * A PPP-value is not the p-value of a test. Under a correct model the values
   gather around 0.5, so an extreme value means more than it would in a test.

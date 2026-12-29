@@ -77,7 +77,7 @@ def _hist(ax, obs: float, reps: np.ndarray, title: str) -> None:
                 edgecolor="white", linewidth=0.5)
     if np.isfinite(obs):
         ax.axvline(obs, color=_OBS, lw=2)
-        ppp = float(np.mean(r >= obs)) if r.size else float("nan")
+        ppp = float(np.mean(r > obs) + 0.5 * np.mean(r == obs)) if r.size else float("nan")
         ax.set_title(f"{title}\nobserved {obs:.3g} (line), PPP {ppp:.3f}", fontsize=9)
     else:
         ax.set_title(title, fontsize=9)

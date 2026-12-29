@@ -6,6 +6,23 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed (the chains start in different places)
+- `irtree_fit(starts="spread")` and `.fit(starts="spread")`, the default: chain 1
+  starts as before, and each later chain from the same values moved at random
+  (levels of the nodes, discriminations, variances, correlations, coefficients,
+  lower asymptotes, missing covariate values). Before, every chain started from
+  the same values, and R-hat needs different ones to show that the chains have
+  forgotten where they started. `starts="same"` gives the earlier behavior.
+- One-chain fits, and the first chain of every fit, give the same draws as before
+  for the same seed. Fits with several chains change within Monte Carlo error. In
+  nine simulated models the warm-up length and the estimates did not change
+  beyond that error.
+
+### Fixed (PPP-values with ties)
+- Ties now count half in a PPP-value. An observed statistic at its lowest value,
+  such as an odds ratio of 0 for a rarely affirmed item, had a PPP-value of 1
+  whatever the model, and was listed as standing out.
+
 ### Fixed (discriminations below their bound)
 - **Probit discriminations could be drawn below 0.** When an item relates
   negatively to the trait that the other items define, the untruncated mean of its

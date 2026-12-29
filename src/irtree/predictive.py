@@ -74,9 +74,12 @@ statistics that use the rest score.
 READING A PPP-VALUE
 ===================
 The posterior predictive p-value is the share of replicated datasets whose
-statistic is at least as large as the observed one.  Near 0: the observed
-value is above what the model produces; near 1: below.  It is not the p-value
-of a test: under a correct model these values gather around 0.5, so an extreme
+statistic is larger than the observed one, plus half the share where it is
+equal.  Ties occur when the statistic has few possible values.  An observed
+odds ratio of 0 is the lowest possible one, so every replicated value is at
+least as large: counting ties in full would give 1 whatever the model.  Near
+0: the observed value is above what the model produces; near 1: below.  It is
+not the p-value of a test: under a correct model these values gather around 0.5, so an extreme
 value means more than it would in a test.  With many pairs, a few extreme
 values appear by chance.  Patterns (all pairs of one item, a block of items)
 matter more than single values, and no pass or fail label is given.
@@ -106,8 +109,8 @@ STATISTICS = ("biserial", "biserial_sd", "odds_ratio", "mantel_haenszel",
 BINS = 5
 MIN_ITEMS = 5
 
-_NOTE = ("PPP: share of replicated datasets whose statistic is at least the observed "
-         "one. Near 0, the observed value is above what the model produces; near 1, "
+_NOTE = ("PPP: share of replicated datasets whose statistic exceeds the observed "
+         "one (ties count half). Near 0, the observed value is above what the model produces; near 1, "
          "below. It is not a test: under a correct model the values gather around 0.5, "
          "and with many items a few extreme values appear by chance. Read patterns, "
          "not single values.")
@@ -467,10 +470,13 @@ class _Stat:
     builtin:  bool = True
 
     def ppp(self) -> np.ndarray:
+        """Share of replicated values above the observed one, ties counted half."""
         valid = np.isfinite(self.reps)
         n_valid = valid.sum(axis=0)
         with np.errstate(invalid="ignore", divide="ignore"):
-            p = ((self.reps >= self.observed[None, :]) & valid).sum(axis=0) / n_valid
+            above = ((self.reps > self.observed[None, :]) & valid).sum(axis=0)
+            equal = ((self.reps == self.observed[None, :]) & valid).sum(axis=0)
+            p = (above + 0.5 * equal) / n_valid
         # needs the observed value and at least half of the replications
         return np.where(np.isfinite(self.observed) & (n_valid >= 0.5 * self.reps.shape[0]),
                         p, np.nan)
