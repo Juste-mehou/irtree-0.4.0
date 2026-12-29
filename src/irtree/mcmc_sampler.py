@@ -1990,6 +1990,7 @@ def run_chain(
     min_keep:    int | None = None,
     seed:        int | None = None,
     warm_start:  bool      = True,
+    spread_starts: bool    = False,
     chain_dtype: str       = "float32",
     thin_by:     int       = 1,
     spec=None,
@@ -2051,6 +2052,9 @@ def run_chain(
     warm_start  : if True, initialise b from empirical node-level difficulty
                   (probit transform of observed 0-response proportion).
                   If False, initialise b to zero everywhere.
+    spread_starts : if True, move the starting values at random (see
+                  irtree.starts).  irtree_fit sets it for every chain after
+                  the first, so that the chains start in different places.
     chain_dtype : 'float32' (default, halves memory) or 'float64' (full precision)
     thin_by     : store every thin_by-th post-warmup sample (1 = no thinning)
     spec        : IRTreeSpec-like object with n_nodes, dim_to_nodes attributes.
@@ -2241,6 +2245,12 @@ def run_chain(
 
     # --- Initialise parameters ---
     params   = _init_params(data, node_models, priors, warm_start, rng, spec=spec, constraints=constraints, cov_index=cov_index)
+    if spread_starts:
+        from irtree.starts import spread_starts as _spread
+        _spread(params, data, node_models, priors,
+                constraints if constraints is not None else NO_CONSTRAINTS,
+                spec.dim_to_nodes if spec is not None else [[r] for r in range(R)],
+                cov_index, rng)
     dispatch       = _classify_nodes(node_models)
     dim_to_nodes = spec.dim_to_nodes if spec is not None else [[r] for r in range(R)]
     D              = len(dim_to_nodes)

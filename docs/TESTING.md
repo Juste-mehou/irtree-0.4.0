@@ -565,6 +565,7 @@ tests/
   test_marginal.py           # Axis 1 output: marginal likelihood vs a fixed fine grid            [done]
   test_model_comparison.py   # Axis 1 output: PSIS, k, stacking vs ArviZ; LOO, WAIC, DIC vs a
                              #   normal model with exact values; Monte Carlo error vs replication [done]
+  test_starts.py             # spread starting values: what moves, what stays fixed, bounds, chain 1 unchanged
   test_ppmc.py               # Axis 1 output: simulator vs the harness simulator; statistics vs
                              #   direct loops; simulated data with a known defect                [done]
   test_negative_items.py     # Axis 1 output: slope draws far below their bound; warning for items

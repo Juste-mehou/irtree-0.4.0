@@ -22,12 +22,14 @@ from irtree.constraints import Constraints
 # Helpers
 # ---------------------------------------------------------------------------
 def _fit(Y, spec, nodes, n_iter=260, constraints=None, priors=None, **data_kw):
+    # starts="same": these chains are too short to leave spread starts, and a
+    # draw with a correlation near 1 needs more points than the 2e-5 checked here
     data = irtree.expand_data(Y, spec, categories_start=1, **data_kw)
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return irtree.irtree_fit(data, spec, nodes, priors=priors, constraints=constraints,
                                  n_iter=n_iter, n_warmup=160, warmup_mode="fixed",
-                                 n_chains=2, seed=3, progress=False)
+                                 n_chains=2, seed=3, starts="same", progress=False)
 
 
 def _table(fit, **kw):

@@ -296,6 +296,28 @@ convert to float64.
 With `warm_start=True`, b at each node starts at the probit of the empirical
 proportion of the harder outcome; θ starts at 0 and variances at 1.
 
+These are the starting values of the first chain. With `starts="spread"`, the
+default, each later chain starts from the same values moved at random
+(`starts.py`), because R-hat can reveal chains that have not forgotten their
+starting values only when those values differ:
+
+| Parameter | Chain 2 and later |
+|---|---|
+| traits | drawn from N(0, Σ) at the starting variances and correlations |
+| locations, thresholds | + N(0, 0.5²) per location group, + N(0, 0.25²) per item |
+| location means | average of the starting locations |
+| discriminations | × log-normal factors, SD 0.25 per node and 0.20 per item |
+| lower asymptotes | drawn from their Beta prior |
+| estimated variances | log-uniform on (1/3, 3); a quarter of that for discriminations |
+| estimated correlations | uniform on (−0.5, 0.5), shrunk until positive definite |
+| coefficients | N(0, 0.5²) per SD of the covariate; the locations absorb its mean |
+| missing covariate values | drawn from their prior |
+
+Fixed parameters keep their values and bounds are respected. On a dimension of
+logit nodes without discriminations, the location shifts and the coefficients
+are multiplied by 1.7. The first chain, and so every one-chain fit, gives the
+same draws as with `starts="same"`.
+
 ## 3.7 Reproducibility
 
 All randomness uses NumPy's Generator API; each chain owns its Generator and
@@ -622,6 +644,7 @@ irtree/                              # repository root
 │       ├── _chain_reader.py         # reads a stored draw back into node parameters, offsets, Σ_θ
 │       ├── marginal.py              # Layer 10: marginal log-likelihood (traits integrated out)
 │       ├── model_comparison.py      # Layer 10: PSIS-LOO, WAIC, marginal DIC, stacking, compare()
+│       ├── starts.py                # Starting values of the chains after the first
 │       ├── predictive.py            # Layer 11: replicated datasets, posterior predictive checks
 │       ├── _ppmc_plots.py           # figures of the checks
 │       └── fit.py                   # irtree_fit, IRTreeFit, plots, HTML report
@@ -1525,8 +1548,8 @@ fewer than `min_items` other reached items are left out. In simulations with
 detected it less often when half of the responses did not reach the node;
 5 is the default.
 
-**PPP-value.** The share of replicated datasets whose statistic is at least
-the observed one, among the replications where it is defined; missing when
+**PPP-value.** The share of replicated datasets whose statistic is larger than
+the observed one, plus half the share where it is equal, among the replications where it is defined; missing when
 it is undefined for the observed data or for more than half of the
 replications. No pass or fail label is given.
 
