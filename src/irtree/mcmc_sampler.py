@@ -541,6 +541,68 @@ def _warn_redundant_intercepts(cov_index, data, b_groups, b_mean_free, b_node_to
             UserWarning, stacklevel=2)
 
 
+# A negative relation is reported when Fisher's z of the item-rest correlation
+# is below this value (one-sided p of about 0.001 per item).
+_NEGATIVE_ITEM_Z = -3.0
+_NEGATIVE_ITEM_MIN_PERSONS = 30
+_NEGATIVE_ITEM_MIN_REST = 2
+
+
+def _item_rest_z(y: np.ndarray, reach: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Correlation of each item with the rest score at one node, and its Fisher z.
+
+    y [P, I] holds the outcomes, reach [P, I] the cells where the person
+    reached the node.  The rest score of person p at item i is the mean, over
+    the OTHER items p reached, of the outcome minus that item's mean, so that
+    persons who reached easier or harder items stay comparable.  Both values
+    are NaN for an item with too few persons, or without variation.
+    """
+    w = reach.astype(np.float64)
+    y0 = np.where(reach, y, 0.0)
+    n = w.sum(axis=0)
+    dev = np.where(reach, y0 - y0.sum(axis=0) / np.maximum(n, 1.0), 0.0)
+    others = w.sum(axis=1, keepdims=True) - w
+    ok = reach & (others >= _NEGATIVE_ITEM_MIN_REST)
+    rest = np.where(ok, (dev.sum(axis=1, keepdims=True) - dev) / np.maximum(others, 1.0), 0.0)
+    m = ok.sum(axis=0)
+    div = np.maximum(m, 1)
+    yc = np.where(ok, dev - np.where(ok, dev, 0.0).sum(axis=0) / div, 0.0)
+    rc = np.where(ok, rest - rest.sum(axis=0) / div, 0.0)
+    ss = (yc ** 2).sum(axis=0) * (rc ** 2).sum(axis=0)
+    use = (m >= _NEGATIVE_ITEM_MIN_PERSONS) & (ss > 1e-12)
+    r = np.where(use, (yc * rc).sum(axis=0) / np.sqrt(np.where(use, ss, 1.0)), np.nan)
+    z = np.arctanh(np.clip(r, -0.999999, 0.999999)) * np.sqrt(np.maximum(m - 3.0, 1.0))
+    return r, z
+
+
+def _warn_negative_items(data, node_models) -> None:
+    """Warn when an item relates negatively to the trait its slope belongs to.
+
+    Discriminations can only be positive, and the direction of a node's trait
+    is set by its items together.  An item whose outcome falls as the trait
+    rises is therefore not described by the model: its slope is held near 0.
+    The data show the direction of the relation, not its cause, so the warning
+    gives none.  Nodes without item-specific slopes are not checked.
+    """
+    hits = []
+    for r, nm in enumerate(node_models):
+        if not nm.has_discrimination or getattr(nm, "common_discrimination", False):
+            continue
+        corr, z = _item_rest_z(np.asarray(data.Y_star[r], dtype=np.float64),
+                               np.asarray(data.T[r], dtype=bool))
+        hits += [f"item {i + 1} at node {r + 1} (correlation {corr[i]:.2f})"
+                 for i in np.where(z < _NEGATIVE_ITEM_Z)[0]]
+    if hits:
+        warnings.warn(
+            "Some items relate negatively to the rest score of their node: "
+            + "; ".join(hits)
+            + ". Persons higher on the trait defined by the other items tend to have lower "
+            "outcomes on them. Slopes can only be positive, so the slope of such an item is "
+            "held near 0. The data do not say why: check the key, the wording and the "
+            "content, and whether the item fits this dimension.",
+            UserWarning, stacklevel=2)
+
+
 def _build_chain_layout(
     data:        PreparedData,
     node_models: list[NodeModel],
@@ -2797,6 +2859,7 @@ def run_chain(
 
     _warn_redundant_intercepts(cov_index, data, _b_groups_chk, _b_mean_free, _bnode2g_chk,
                                dim_to_nodes)
+    _warn_negative_items(data, node_models)
 
     if _setup_only:
         # Setup is complete and its warnings have been raised; no iteration runs.
@@ -3434,9 +3497,7 @@ def run_chain(
                 s2_a = 1.0 / (1.0 / v0 + sd2)
                 mu_a = s2_a * (m0 / v0 + sdz)
                 sd_a = np.sqrt(s2_a)
-                lo_s = (-np.inf if low is None else (low - mu_a) / sd_a)
-                U_a  = _Phi(lo_s) + (1.0 - _Phi(lo_s)) * rng.uniform(size=I)
-                params["a"][g] = mu_a + sd_a * _Phi_inv(np.clip(U_a, 1e-14, 1 - 1e-14))
+                params["a"][g] = _gibbs.draw_slope(mu_a, sd_a, low, rng)
             else:
                 parts   = _parts()
                 a_curr  = params["a"][g]

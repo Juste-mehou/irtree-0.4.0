@@ -223,6 +223,14 @@ are shared.
 | `pseudo_item_outcomes` | graded response, partial credit | number of outcomes of each item, in the order of the items (a mixed node) |
 | `discrimination` | `"grm"` (default `False`), `"gpcm"` (default `True`) | one discrimination per item |
 
+Discriminations can only be positive. When an item relates negatively to the
+rest score of its node (persons higher on the trait defined by the other items
+tend to have lower outcomes on it), its discrimination is held near 0, and the
+package warns before sampling. The warning names the item and gives the
+correlation, not a cause: check the key, the wording and the content of the item,
+and whether it fits the dimension. Items are never recoded or removed. Nodes
+without item-specific discriminations are not checked.
+
 A mixed node, with six items of two outcomes and four of three:
 
 ```python
