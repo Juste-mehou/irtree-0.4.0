@@ -560,9 +560,8 @@ cannot be set per node.
 > target the untruncated hyperparameter posterior. The effect is small when
 > the prior mean is several SDs above 0.
 
-`gibbs_b_correlated_rng` (first node of each group only) and
-`gibbs_a_correlated` (joint rejection sampler) are older forms kept for
-compatibility with the test notebooks; `run_chain` does not use them.
+`gibbs_b_correlated_rng` (first node of each group only) is an older form kept
+for compatibility with the test notebooks; `run_chain` does not use it.
 
 ------------------------------------------------------------------------
 
@@ -873,7 +872,7 @@ Every exact Gibbs draw, grouped by augmentation family. MH steps live in
 | Coefficients | `coef_gaussian_terms`, `gibbs_coef_pooled` | Gaussian statistics (G, h) and the draw of a β/κ/γ group, each node with its own a |
 | Missing covariates | `missing_unit_stats`, `missing_terms`, `draw_from_terms`; `gibbs_X_missing`, `gibbs_Q_missing`, `gibbs_W_missing` | Per-unit statistics, per-pattern Gaussian terms, batched draws |
 | Covariance | `gibbs_Sigma_invwishart` | Inverse-Wishart draw (θ blocks, Σ_b, Σ_a) |
-| Kept for compatibility (not used by `run_chain`) | `compute_suff_stats`, `gibbs_b_correlated_rng`, `gibbs_a_correlated` | Older forms; the test notebooks still check them |
+| Kept for compatibility (not used by `run_chain`) | `compute_suff_stats`, `gibbs_b_correlated_rng` | Older forms; the test notebooks still check them |
 
 **Vectorization.** Statistics accumulate with `np.add.at` / `np.bincount`
 over index arrays or masks; per-unit MVN draws are batched over the leading

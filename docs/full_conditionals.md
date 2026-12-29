@@ -610,7 +610,7 @@ $$s_{i,k} = \sum_{r \in g_k}\sum_{p} d_{pir}\,Z_{pir}, \qquad n_{i,k} = \sum_{r 
 
 $$\boxed{a_{i,k} \mid a_{i,-k}, Z, \theta, b \sim \mathcal{N}\!\left(\frac{\ell_{i,k}}{\Lambda_{kk} + n_{i,k}},\; \frac{1}{\Lambda_{kk} + n_{i,k}}\right) \text{ truncated to } (0, \infty), \qquad \ell_{i,k} = \Lambda_{kk}\mu_k - \sum_{h\ne k}\Lambda_{kh}(a_{i,h}-\mu_h) + s_{i,k}.}$$
 
-Cycling $k = 1, \ldots, G$ (vectorized over items, `truncnorm_draw`) is a valid Gibbs scan on the truncated MVN. It needs no rejection step, so the correlation is respected on every iteration (the older joint rejection sampler, `gibbs_a_correlated`, is kept for compatibility). A group with a logit/GPCM member is updated by per-item MH on $\log a$ with the same conditional prior (§3.4).
+Cycling $k = 1, \ldots, G$ (vectorized over items, `truncnorm_draw`) is a valid Gibbs scan on the truncated MVN. It needs no rejection step, so the correlation is respected on every iteration. A group with a logit/GPCM member is updated by per-item MH on $\log a$ with the same conditional prior (§3.4).
 
 **Group variances and the correlation.** Under an LKJ (or fixed) `a.correlation`, $\Sigma_a = D R D$ with $D$ the group SDs. When the slopes use the package-default prior, each correlated group's variance is estimated with a Half-Normal(0, 0.5) prior on its SD (MH on $\log v$ with the MVN likelihood of the centred slopes): held fixed at 0.5, the variances would push $\rho$ toward $\pm 1$ whenever the slopes vary less than that. The correlation update (§3.3) evaluates $\mathcal{N}(0, DRD)$ on the slopes **centred at the prior mean** $\mu_a$; raw slopes near 1 would read as strong co-movement.
 

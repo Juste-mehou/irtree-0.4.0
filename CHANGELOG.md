@@ -33,6 +33,12 @@ All notable changes to `irtree` are documented here. The format follows
   with the rest score of its node (Fisher z below -3), at nodes with item-specific
   discriminations. It gives no cause and changes nothing: the data show the
   direction of the relation, not whether an item is miskeyed.
+
+### Removed
+- `gibbs_samplers.gibbs_a_correlated`, an older joint rejection draw for correlated
+  discriminations that nothing called. Its fallback could return values below 0.
+  Fits with `a_corr` use componentwise exact draws and are unchanged.
+
 ### Changed (notebooks: estimated location mean, model fit)
 - 61 (verbal aggression workflow): no intercept column, which repeated the
   estimated location mean and left only their sum identified; the location means

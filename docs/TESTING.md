@@ -261,9 +261,8 @@ Grouped by augmentation family, matching the module's own organization.
 
 **Cross-node item parameters**
 - `gibbs_b_correlated_from_stats` (used by `run_chain` for b-correlation groups)
-  and the older `gibbs_a_correlated` / `gibbs_b_correlated_rng` — batched MVN
-  draw matches the per-item analytic conditional; positive-orthant truncation for
-  `a`; because these draw via Cholesky (not `multivariate_normal`), assert
+  and the older `gibbs_b_correlated_rng` — batched MVN draw matches the per-item
+  analytic conditional; because these draw via Cholesky (not `multivariate_normal`), assert
   **moments**, not bitwise equality to a reference draw. (Correlated `a` groups
   are drawn componentwise inside `run_chain`.)
 
