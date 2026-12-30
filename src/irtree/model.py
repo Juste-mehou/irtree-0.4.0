@@ -62,7 +62,7 @@ from typing import Any
 
 from irtree.constraints import Constraints, check_dimension_links
 from irtree.data_prep import PreparedData
-from irtree.mcmc_sampler import _effective_priors, _refuse_unusable_correlated_slope_priors
+from irtree.mcmc_sampler import _check_correlation_priors, _effective_priors
 from irtree.node_models import NODE_TYPES, NodeModel, make_node
 from irtree.priors import Priors, build_default_priors
 from irtree.tree_spec import IRTreeSpec
@@ -409,11 +409,10 @@ class IRTree:
         # building priors/constraints runs their own validation
         priors = self._build_priors()
         constraints = self._build_constraints()
-        # one prior per shared parameter; usable priors on correlated slopes
+        # one prior per shared parameter; correlation priors that fit their blocks
         if priors is not None:
             R = len(self.node_models)
-            _refuse_unusable_correlated_slope_priors(
-                _effective_priors(priors, constraints, R), constraints, R)
+            _check_correlation_priors(_effective_priors(priors, constraints, R), constraints, R)
         return self
 
     # -- internals --------------------------------------------------------

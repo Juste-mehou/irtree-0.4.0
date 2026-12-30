@@ -718,7 +718,9 @@ _SHARED_DOC = """
     missing_codes : tuple
         Sentinel values treated as missing (NaN is always missing).  Missing
         entries are excluded from the statistics and returned as NaN, so that
-        ``expand_data`` still draws them as parameters.
+        ``expand_data`` still draws them as parameters.  Pass
+        ``X_missing_codes=()`` (or Q, W) to ``expand_data`` then: a
+        transformed value can equal a code by chance.
     verbose : bool
         Print which columns were changed and which were left unchanged.
 

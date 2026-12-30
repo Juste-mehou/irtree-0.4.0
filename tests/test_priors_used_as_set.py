@@ -244,3 +244,68 @@ def test_slots_that_are_not_numbers_are_refused():
             build()
     with pytest.raises(ValueError):
         FixedCorrelation(np.float32(1.5))
+
+
+# ------------------------------------------------------------------ conflicts across "b" and "b.poly" (H-030)
+
+SHARED_POLY = irtree.IRTreeSpec(mapping=np.array([[0, NAN], [1, NAN], [2, 0], [2, 1], [2, 2.0]]))
+
+
+@pytest.mark.fast
+@pytest.mark.parametrize("make", [lambda: irtree.GRMNode(3), lambda: irtree.GPCMNode(3),
+                                  lambda: irtree.GRMNode(pseudo_item_outcomes=MIXED)])
+@pytest.mark.parametrize("first, second", [("b", "b.poly"), ("b.poly", "b"), ("b.poly", "b.poly"), ("b", "b")])
+def test_conflicts_are_found_whichever_key_was_used(first, second, make):
+    con, nodes = Constraints(b_shared=[[1, 2]]), [make(), make()]
+    up, down = NormalPrior(3, 0.01), NormalPrior(-3, 0.01)
+    with pytest.raises(ValueError, match="share one"):
+        _run(SHARED_POLY, nodes, (first, up, {"node": 1}), (second, down, {"node": 2}), con=con, n_iter=600)
+    x = _run(SHARED_POLY, nodes, (first, up, {"node": 1}), (second, up, {"node": 2}), con=con, n_iter=700)
+    b = x("b_1&2_")
+    assert abs((b[:, 4:] if nodes[0].is_mixed else b).mean() - 3) < 0.1
+
+
+@pytest.mark.fast
+def test_separate_priors_for_the_two_parts_of_shared_mixed_nodes():
+    """b.binary set on one node and b.poly on the other do not contradict each other."""
+    con, nodes = Constraints(b_shared=[[1, 2]]), [irtree.GRMNode(pseudo_item_outcomes=MIXED) for _ in range(2)]
+    x = _run(SHARED_POLY, nodes, ("b.binary", NormalPrior(3, 0.01), {"node": 1}),
+             ("b.poly", NormalPrior(-3, 0.01), {"node": 2}), con=con, n_iter=700)("b_1&2_")
+    assert abs(x[:, :4].mean() - 3) < 0.1 and abs(x[:, 4:].mean() + 3) < 0.1
+
+
+# ------------------------------------------------------------------ the summary shows the priors in force (H-031)
+
+def _summary(capsys, pr, con=None):
+    capsys.readouterr()
+    pr.summary(con)
+    return capsys.readouterr().out
+
+
+def _row(text, name):
+    return next(ln for ln in text.splitlines() if ln.startswith(name))
+
+
+@pytest.mark.fast
+def test_summary_shows_the_shared_prior_at_every_node(capsys):
+    pr = _priors(TWO, [irtree.make_node("rasch")] * 2, ("b", NormalPrior(3, 1e-4), {"node": 2}))
+    assert _row(_summary(capsys, pr, Constraints(b_shared=[[1, 2]])), "b ").count("Normal(3, 0.0001) [3]") == 2
+    text = _summary(capsys, pr, Constraints(b_shared=[[1, 2]]))
+    assert "b.variance" not in text                               # it is fixed at both nodes
+    assert _row(_summary(capsys, pr), "b ").count("Normal(3, 0.0001)") == 1      # not shared: node 2 only
+
+
+@pytest.mark.fast
+def test_summary_knows_the_shared_traits_of_the_tree(capsys):
+    pr = _priors(irtree.ers_tree(), [irtree.make_node("rasch")] * 3, ("theta", NormalPrior(0, 9.0), {"node": 3}))
+    assert _row(_summary(capsys, pr), "theta ").count("Normal(0, 9.0) [3]") == 2
+    pr.set("theta", NormalPrior(0, 4.0), node=2)
+    with pytest.raises(ValueError, match="share one 'theta'"):
+        pr.summary()
+
+
+@pytest.mark.fast
+def test_summary_shows_the_estimated_variance_of_correlated_slopes(capsys):
+    pr = _priors(TWO, [irtree.make_node("2pl")] * 2)
+    assert "a.variance_1" in _summary(capsys, pr, Constraints(a_corr=[[1, 2]]))
+    assert "[estimated] a.variance" in _row(_summary(capsys, pr, Constraints(a_corr=[[1, 2]])), "a ")

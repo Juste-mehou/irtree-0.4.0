@@ -391,7 +391,8 @@ class FixedCorrelation(PriorSpec):
                     f"Values at the boundary (±1) or outside make the correlation "
                     f"matrix singular or non-positive-definite."
                 )
-        elif isinstance(self.rho, np.ndarray):
+        else:
+            self.rho = np.asarray(self.rho, dtype=np.float64)     # also a nested list
             _validate_corr_matrix(self.rho)
 
     def free_slots(self) -> list[str]:
@@ -662,6 +663,14 @@ class InverseWishartPrior(PriorSpec):
                 f"InverseWishartPrior df must be >= G+1={G+1}; got {df}."
             )
         return np.asarray(scale, dtype=np.float64), int(df)
+
+
+def _check_equicorrelation(param: str, rho: float, G: int) -> None:
+    """A common correlation rho among G members needs rho > -1 / (G - 1)."""
+    if G > 2 and rho <= -1.0 / (G - 1):
+        raise ValueError(
+            f"FixedCorrelation(rho={rho:g}) on '{param}' is not possible for {G} members: one "
+            f"common correlation among {G} must be greater than {-1.0 / (G - 1):.3g}.")
 
 
 def _validate_corr_matrix(C: np.ndarray) -> None:
@@ -1138,7 +1147,8 @@ class Priors:
         Rules (identical for all three keys):
             InverseWishartPrior  — valid for any G; scale matrix validated if given.
             LKJPrior             — valid for any G; bounds only when G == 2.
-            FixedCorrelation     — valid for any G.
+            FixedCorrelation     — valid for any G; a matrix must be [G x G], and a
+                                   scalar must exceed -1/(G-1) (positive definite).
             Bounded scalar prior — valid only when G == 2 (Fisher-z MH).
                                    NotImplementedError when G > 2.
                                    UserWarning when bounds missing or outside (−1, 1).
@@ -1159,6 +1169,16 @@ class Priors:
             return
 
         if is_fixed:
+            if G is not None and not np.isscalar(prior_spec.rho) \
+                    and np.shape(prior_spec.rho) != (G, G):
+                raise ValueError(
+                    f"The fixed '{param}' matrix has shape {np.shape(prior_spec.rho)}, but "
+                    f"{G} {'latent dimensions' if param.startswith('theta') else 'groups'} are "
+                    f"correlated, so it must be [{G} x {G}].")
+            # The size of a trait block is known only with the constraints
+            # (mcmc_sampler._check_correlation_priors).
+            if G is not None and np.isscalar(prior_spec.rho) and param != "theta.correlation":
+                _check_equicorrelation(param, prior_spec.rho, G)
             return
 
         lo = getattr(prior_spec, "lower", None)
@@ -1269,11 +1289,21 @@ class Priors:
         return hyperparameter_column_names(self._spec, self._node_models, self, constraints)
 
     def summary(self, constraints=None) -> None:
-        """Print TABLE 1, TABLE 2 (if any estimated variances), and Correlation section.
+        """Print the priors in force: TABLE 1, TABLE 2 (if any estimated variances)
+        and the correlation section.
 
-        ``constraints`` (optional) sets the sharing groups used for the chain
-        names listed under TABLE 2.
+        ``constraints`` (the same object later passed to ``irtree_fit``) says
+        which nodes share or correlate parameters.  Without it, only the
+        sharing of traits, which comes from the tree, is known.  A prior set
+        on one node of a shared parameter is shown at all its nodes, as the
+        sampler uses it, and different priors on two of them raise the same
+        error as the fit.
         """
+        from irtree.mcmc_sampler import _effective_priors
+        _effective_priors(self, constraints, self._n_nodes)._print_summary(constraints)
+
+    def _print_summary(self, constraints) -> None:
+        """Print these priors as they stand (see summary)."""
         R    = self._n_nodes
         col_w = max(32, 88 // max(R, 1))
         rule1 = "─" * (14 + (col_w + 2) * R)
