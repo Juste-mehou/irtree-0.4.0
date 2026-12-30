@@ -6,6 +6,19 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed (posterior predictive checks: difference and SD instead of PPP-values)
+- `fit.ppmc()` no longer reports posterior predictive p-values. `check.table()`
+  gives the mean and SD of the replicated values (`rep_mean`, `rep_sd`) and the
+  `difference` (replicated mean minus observed value); `rep_median` and `ppp` are
+  gone. A PPP-value shows how unusual the observed value is, not how large the
+  misfit is.
+- Odds ratios and Mantel-Haenszel statistics are reported as logarithms. A
+  Mantel-Haenszel statistic of 0 is undefined, like one with a zero denominator.
+- `print(check)` counts the differences beyond 2 and 3 SDs. The matrix drawn by
+  `check.plot()` shows differences in SDs.
+- New: `check.replicated(name)` returns the observed and the replicated values, for
+  any other summary, a PPP-value included.
+
 ### Fixed (graded response thresholds out of order)
 - When nobody used one category of an item, a logit graded response node could
   return thresholds in the wrong order, with a likelihood that was not a valid

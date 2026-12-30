@@ -553,8 +553,9 @@ class IRTreeFit:
         -------
         PPMC
             ``print(check)`` or ``check.summary()``: what stands out.
-            ``check.table(name, node=)``: observed value, replicated median
-            and 90% interval, PPP-value.  ``check.plot(name, node=)``: figure.
+            ``check.table(name, node=)``: observed value, mean and SD of
+            the replicated values, difference.  ``check.plot(name, node=)``: figure.
+            ``check.replicated(name)``: the values themselves.
         """
         from irtree.predictive import ppmc as _ppmc
         self._warn_if_not_converged("Posterior predictive checks describe the fitted model")

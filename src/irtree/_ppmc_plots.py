@@ -4,11 +4,12 @@ irtree._ppmc_plots
 Figures of the posterior predictive checks (``PPMC.plot``).
 
 Every figure puts the observed data against the replicated datasets:
-replicated values in gray (median and 90% interval, or their distribution),
+replicated values in gray (mean and 90% interval, or their distribution),
 observed values in one color.  An observed value outside the replicated
 interval is drawn as a filled marker and one inside as a hollow marker, so the
 reading does not rest on color.  Pair statistics are shown as a matrix of
-PPP-values on a two-color scale with a neutral middle at 0.5.
+differences (replicated mean minus observed value, in SDs of the replicated
+values) on a two-color scale with a neutral middle at 0.
 
 Functions return a matplotlib Figure and never call ``plt.show()``.
 """
@@ -45,18 +46,20 @@ def _clean(ax) -> None:
     ax.tick_params(labelsize=8)
 
 
-def _quantiles(reps):
+def _mean_and_interval(reps):
+    """Lower end of the 90% interval, mean, upper end."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        return np.nanquantile(reps, [0.05, 0.5, 0.95], axis=0)
+        lo, hi = np.nanquantile(reps, [0.05, 0.95], axis=0)
+        return lo, np.nanmean(reps, axis=0), hi
 
 
 def _intervals(ax, x, obs, reps, tick_labels=None) -> None:
-    """Observed points on the replicated median and 90% interval."""
-    lo, med, hi = _quantiles(reps)
+    """Observed points on the replicated mean and 90% interval."""
+    lo, mean, hi = _mean_and_interval(reps)
     ax.vlines(x, lo, hi, color=_REP, lw=1.5, label="replicated: 90% interval")
-    ax.plot(x, med, linestyle="none", marker="_", color=_REP, markersize=7,
-            label="replicated: median")
+    ax.plot(x, mean, linestyle="none", marker="_", color=_REP, markersize=7,
+            label="replicated: mean")
     out = np.isfinite(obs) & ((obs < lo) | (obs > hi))
     ax.plot(np.asarray(x)[~out], obs[~out], linestyle="none", marker="o",
             markerfacecolor="white", markeredgecolor=_OBS, markersize=5,
@@ -77,8 +80,8 @@ def _hist(ax, obs: float, reps: np.ndarray, title: str) -> None:
                 edgecolor="white", linewidth=0.5)
     if np.isfinite(obs):
         ax.axvline(obs, color=_OBS, lw=2)
-        ppp = float(np.mean(r > obs) + 0.5 * np.mean(r == obs)) if r.size else float("nan")
-        ax.set_title(f"{title}\nobserved {obs:.3g} (line), PPP {ppp:.3f}", fontsize=9)
+        rep = f", replicated {r.mean():.3g} (SD {r.std(ddof=1):.3g})" if r.size > 1 else ""
+        ax.set_title(f"{title}\nobserved {obs:.3g} (line){rep}", fontsize=9)
     else:
         ax.set_title(title, fontsize=9)
     ax.set_ylabel("replicated datasets", fontsize=8)
@@ -86,12 +89,12 @@ def _hist(ax, obs: float, reps: np.ndarray, title: str) -> None:
 
 
 def _matrix(fig, ax, grid: np.ndarray, row_labels, col_labels, title: str) -> None:
-    """PPP-values of item pairs as a matrix; extreme cells carry a dot."""
+    """Differences of item pairs, in SDs, as a matrix; those beyond 3 carry a dot."""
     import matplotlib
     cmap = matplotlib.colormaps["coolwarm_r"].with_extremes(bad="white")
-    im = ax.imshow(np.ma.masked_invalid(grid), cmap=cmap, vmin=0.0, vmax=1.0,
+    im = ax.imshow(np.ma.masked_invalid(grid), cmap=cmap, vmin=-4.0, vmax=4.0,
                    interpolation="nearest")
-    rr, cc = np.where((grid < 0.01) | (grid > 0.99))
+    rr, cc = np.where(np.abs(grid) > 3)
     ax.plot(cc, rr, linestyle="none", marker=".", color="black", markersize=3)
     n_r, n_c = grid.shape
     if n_r <= 40:
@@ -101,9 +104,9 @@ def _matrix(fig, ax, grid: np.ndarray, row_labels, col_labels, title: str) -> No
         ax.set_xticks(range(n_c))
         ax.set_xticklabels([str(t) for t in col_labels], rotation=90, fontsize=6)
     ax.set_title(title, fontsize=9)
-    cb = fig.colorbar(im, ax=ax, fraction=0.046, pad=0.04)
-    cb.set_label("PPP-value (near 0: observed above the model; near 1: below)\n"
-                 "dot: below 0.01 or above 0.99", fontsize=7)
+    cb = fig.colorbar(im, ax=ax, extend="both", fraction=0.046, pad=0.04)
+    cb.set_label("(replicated mean - observed) / SD of the replicated values\n"
+                 "negative: observed above the model; dot: beyond 3", fontsize=7)
     cb.ax.tick_params(labelsize=7)
 
 
@@ -114,7 +117,7 @@ def plot_statistic(check, name: str, node: int | None = None):
     items = list(check.item_labels)
     I = len(items)
     pos = {it: k for k, it in enumerate(items)}
-    ppp = st.ppp()
+    z = st.in_sd()
 
     def nodes_of(col):
         found = [int(r) for r in np.unique(lab[col])]
@@ -133,7 +136,7 @@ def plot_statistic(check, name: str, node: int | None = None):
             grid = np.full((I, I), np.nan)
             a = np.array([pos[x] for x in lab["item_a"][g]])
             b = np.array([pos[x] for x in lab["item_b"][g]])
-            grid[b, a] = ppp[g]                                   # lower triangle
+            grid[b, a] = z[g]                                   # lower triangle
             _matrix(fig, ax, grid, items, items, f"{name}, node {check._node_label(r)}")
         fig.tight_layout()
         return fig
@@ -151,7 +154,7 @@ def plot_statistic(check, name: str, node: int | None = None):
             grid = np.full((I, I), np.nan)
             a = np.array([pos[x] for x in lab["item_a"][g]])
             b = np.array([pos[x] for x in lab["item_b"][g]])
-            grid[a, b] = ppp[g]
+            grid[a, b] = z[g]
             _matrix(fig, ax, grid, items, items,
                     f"{name}: item at node {check._node_label(ra)} (rows)\n"
                     f"with item at node {check._node_label(rb)} (columns)")
@@ -177,11 +180,11 @@ def plot_statistic(check, name: str, node: int | None = None):
         for k, (ax, c) in enumerate(zip(axes[0], cats, strict=True)):
             g = lab["category"] == c
             x = lab["times_used"][g].astype(float)
-            lo, med, hi = _quantiles(st.reps[:, g])
+            lo, mean, hi = _mean_and_interval(st.reps[:, g])
             used = np.where((st.observed[g] > 0) | (hi > 0))[0]
             sl = slice(0, int(used.max()) + 2) if used.size else slice(None)
             ax.fill_between(x[sl], lo[sl], hi[sl], color=_BAND, label="replicated: 90% interval")
-            ax.plot(x[sl], med[sl], color=_REP, lw=1.5, label="replicated: median")
+            ax.plot(x[sl], mean[sl], color=_REP, lw=1.5, label="replicated: mean")
             obs = st.observed[g]
             out = (obs < lo) | (obs > hi)
             ax.plot(x[sl][~out[sl]], obs[sl][~out[sl]], linestyle="none", marker="o",

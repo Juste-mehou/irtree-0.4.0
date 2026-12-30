@@ -292,45 +292,47 @@ def test_biserial_and_category_counts_against_loops():
     np.testing.assert_array_equal(counts[2], [1, 2, 0, 0, 0])
 
 
-def test_ppp_is_the_share_of_replications_above_the_observed_with_ties_counted_half():
-    st = pp._Stat("x", {"element": np.arange(3)}, np.array([0.5, 2.0, np.nan]),
-                  np.array([[0.0, 1.0, 1.0], [1.0, 2.0, 1.0], [2.0, 3.0, 1.0], [3.0, np.nan, 1.0]]))
-    np.testing.assert_allclose(st.ppp(), [0.75, 0.5, np.nan])
-
-
-def test_ppp_of_a_statistic_at_its_lowest_value_is_not_extreme():
-    """An observed odds ratio of 0 cannot be exceeded from below: every
-    replication is at least as large, whatever the model."""
-    st = pp._Stat("x", {"element": np.arange(1)}, np.array([0.0]),
-                  np.array([[0.0], [0.0], [0.0], [2.0]]))
-    np.testing.assert_allclose(st.ppp(), [0.625])
+def test_difference_and_sd_of_the_replicated_values():
+    reps = np.array([[0.0, 1.0, 1.0, 2.0, 5.0], [1.0, 2.0, 1.0, 2.0, 5.0],
+                     [2.0, 3.0, 1.0, 2.0, np.nan], [3.0, np.nan, 1.0, 2.0, np.nan],
+                     [4.0, np.nan, 1.0, 2.0, np.nan]])
+    st = pp._Stat("x", {"element": np.arange(5)}, np.array([0.5, 2.0, np.nan, 2.0, 5.0]), reps)
+    mean, sd = st.moments()
+    np.testing.assert_allclose(mean, [2.0, 2.0, np.nan, 2.0, np.nan])   # last: too few values
+    np.testing.assert_allclose(sd, [np.std([0, 1, 2, 3, 4], ddof=1), 1.0, np.nan, 0.0, np.nan])
+    np.testing.assert_allclose(st.in_sd(), [1.5 / sd[0], 0.0, np.nan, 0.0, np.nan])
+    st.observed = np.array([0.5, 2.0, 1.0, 3.0, 5.0])                   # never reproduced
+    assert st.in_sd()[3] == -np.inf
 
 
 # ---------------------------------------------------------------------------
 # 3. What the checks detect
 # ---------------------------------------------------------------------------
+def _in_sd(table):
+    """Replicated mean minus observed value, in SDs of the replicated values."""
+    return table["difference"] / table["rep_sd"]
+
+
 def test_correct_model_shows_no_pattern(correct):
     _Y, fit = correct
     chk = _quiet(fit.ppmc, 300, progress=False)
     assert chk.names == list(pp.STATISTICS) and chk.n == 300 and chk.not_checked == []
     for name in ("biserial", "odds_ratio", "mantel_haenszel", "odds_ratio_between"):
-        p = chk.table(name)["ppp"].to_numpy()
-        p = p[np.isfinite(p)]
-        # conservative under a correct model: at most a stray extreme value
-        assert np.sum((p < 0.01) | (p > 0.99)) <= max(1, 0.05 * p.size), name
-    assert chk.table("biserial_sd")["ppp"].between(0.02, 0.98).all()
-    assert chk.table("category_counts_chisq")["ppp"].between(0.02, 0.98).all()
+        z = _in_sd(chk.table(name)).dropna()
+        assert (z.abs() > 3).sum() <= max(1, 0.05 * len(z)), name    # at most a stray one
+    assert (_in_sd(chk.table("biserial_sd")).abs() < 2).all()
+    assert (_in_sd(chk.table("category_counts_chisq")).abs() < 2.5).all()
 
 
 def test_unequal_discriminations_show_in_the_spread_of_biserials():
     fit = _fit(_data("discriminations", seed=11))
     chk = _quiet(fit.ppmc, 300, statistics=["biserial", "biserial_sd"], progress=False)
     sd = chk.table("biserial_sd").set_index("node")
-    assert sd.loc[2, "ppp"] < 0.01 and sd.loc[2, "observed"] > sd.loc[2, "rep_hi"]
-    assert 0.02 < sd.loc[1, "ppp"] < 0.98                       # the other node is fine
+    assert _in_sd(sd)[2] < -3 and sd.loc[2, "observed"] > sd.loc[2, "rep_hi"]
+    assert abs(_in_sd(sd)[1]) < 2                               # the other node is fine
     # the low-discrimination items sit below the model, the high ones above
     bis = chk.table("biserial", node=2)
-    assert bis["ppp"].iloc[0] > 0.95 and bis["ppp"].iloc[-1] < 0.05
+    assert _in_sd(bis).iloc[0] > 1.6 and _in_sd(bis).iloc[-1] < -1.6
 
 
 def test_two_blocks_of_items_show_in_mantel_haenszel():
@@ -339,10 +341,10 @@ def test_two_blocks_of_items_show_in_mantel_haenszel():
     mh = chk.table("mantel_haenszel", node=2)
     same = (mh["item_a"] <= 5) == (mh["item_b"] <= 5)
     # pairs within a block go together more than the model allows, pairs across less
-    assert (mh.loc[same, "ppp"] < 0.05).mean() > 0.6
-    assert (mh.loc[~same, "ppp"] > 0.95).mean() > 0.5
-    assert (mh.loc[same, "ppp"] < 0.05).mean() >= (
-        chk.table("odds_ratio", node=2).loc[same.to_numpy(), "ppp"] < 0.05).mean() - 0.05
+    assert (_in_sd(mh)[same] < -1.6).mean() > 0.6
+    assert (_in_sd(mh)[~same] > 1.6).mean() > 0.5
+    odds = _in_sd(chk.table("odds_ratio", node=2))
+    assert (_in_sd(mh)[same] < -1.6).mean() >= (odds[same.to_numpy()] < -1.6).mean() - 0.05
     text = chk.summary()
     assert "items most often in pairs" in text and "mostly above" in text
 
@@ -352,9 +354,9 @@ def test_a_trait_that_is_not_normal_shows_in_the_category_counts():
     chk = _quiet(fit.ppmc, 300, statistics=["category_counts", "category_counts_chisq"],
                  progress=False)
     chi = chk.table("category_counts_chisq").set_index("category")
-    assert chi.loc["rapid", "ppp"] < 0.01
+    assert _in_sd(chi)["rapid"] < -3
     counts = chk.table("category_counts")
-    assert set(counts.columns) >= {"category", "times_used", "observed", "ppp"}
+    assert set(counts.columns) >= {"category", "times_used", "observed", "difference"}
     assert counts.groupby("category")["observed"].sum().eq(400).all()   # every person counted once
 
 
@@ -368,9 +370,9 @@ def test_a_wrong_correlation_shows_between_nodes():
     chk = _quiet(fit.ppmc, 300, statistics=["odds_ratio_between", "odds_ratio"], progress=False)
     between = chk.table("odds_ratio_between")
     assert len(between) == 10 * 9 and (between["item_a"] != between["item_b"]).all()
-    assert (between["ppp"] < 0.05).mean() > 0.5                 # observed above the model
-    within = chk.table("odds_ratio")["ppp"]
-    assert ((within < 0.05) | (within > 0.95)).mean() < 0.3     # each node is fine by itself
+    assert (_in_sd(between) < -1.6).mean() > 0.5                 # observed above the model
+    within = _in_sd(chk.table("odds_ratio"))
+    assert (within.abs() > 1.6).mean() < 0.3     # each node is fine by itself
 
 
 # ---------------------------------------------------------------------------
@@ -390,8 +392,12 @@ def test_custom_statistics_and_given_simulations(correct):
     t = chk.table("rapid_share")
     assert t["observed"].iloc[0] == pytest.approx(np.nanmean(Y == 1))
     reps = np.array([np.nanmean(sims[j] == 1) for j in range(40)])
-    assert t["ppp"].iloc[0] == pytest.approx(
-        np.mean(reps > np.nanmean(Y == 1)) + 0.5 * np.mean(reps == np.nanmean(Y == 1)))
+    assert t["rep_mean"].iloc[0] == pytest.approx(reps.mean())
+    assert t["rep_sd"].iloc[0] == pytest.approx(reps.std(ddof=1))
+    assert t["difference"].iloc[0] == pytest.approx(reps.mean() - np.nanmean(Y == 1))
+    observed, replicated = chk.replicated("rapid_share")
+    np.testing.assert_allclose(observed, [np.nanmean(Y == 1)])
+    np.testing.assert_allclose(replicated[:, 0], reps)
     assert _quiet(fit.ppmc, 20, statistics=[], statistic=rapid_share).names == ["rapid_share"]
 
     with pytest.raises(ValueError, match="same number"):
@@ -425,10 +431,14 @@ def test_tables_summary_and_plots(correct):
     _Y, fit = correct
     chk = _quiet(fit.ppmc, 60, statistic=lambda y: np.nanmean(y == 3, axis=0), progress=False)
     t = chk.table("mantel_haenszel", node=2)
-    assert list(t.columns) == ["node", "item_a", "item_b", "observed", "rep_median",
-                               "rep_lo", "rep_hi", "ppp"]
+    assert list(t.columns) == ["node", "item_a", "item_b", "observed", "rep_mean",
+                               "rep_sd", "difference", "rep_lo", "rep_hi"]
     assert len(t) == 45 and (t["node"] == 2).all() and "not a test" in t.attrs["note"]
     assert len(chk.table("odds_ratio_between", node=1)) == 90
+    from irtree.model_comparison import observed_categories
+    v = pp._node_views(observed_categories(fit.data, fit.spec), np.asarray(fit.spec.mapping), 0)
+    ratio = pp._odds_ratio(v[0], v[1], v[0], v[1])[np.triu_indices(10, 1)]
+    np.testing.assert_allclose(chk.table("odds_ratio", node=1)["observed"], np.log(ratio))
     assert len(chk.table("biserial")) == 20
     with pytest.raises(ValueError, match="no node"):
         chk.table("category_counts", node=1)
