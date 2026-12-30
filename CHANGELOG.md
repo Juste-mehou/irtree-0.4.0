@@ -6,6 +6,20 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (slow mixing of items at binary probit nodes)
+- The slopes of steep items, and of items that almost everyone passes or fails,
+  barely moved at probit 2PL and 3PL nodes: a run of 16,000 iterations could be
+  worth a dozen independent draws, with estimates that could be off and intervals
+  that could be too narrow. Each iteration now first moves the parameters of every
+  item with the latent responses integrated out (full conditionals §5.4). This
+  applies to probit Rasch, 2PL and 3PL nodes, with covariates and every accepted
+  prior; items whose parameters are shared or correlated across nodes are not
+  covered.
+- A fit at binary probit nodes takes longer, 1.7 to 2.3 times as long in the
+  cases measured, for many times more effective draws. The same seed gives
+  different draws than before. Rerun 2PL and 3PL fits whose effective sample
+  sizes were low.
+
 ### Changed (posterior predictive checks: difference and SD instead of PPP-values)
 - `fit.ppmc()` no longer reports posterior predictive p-values. `check.table()`
   gives the mean and SD of the replicated values (`rep_mean`, `rep_sd`) and the

@@ -150,10 +150,11 @@ every conjugate parameter has a standard full conditional:
 | Correlations (LKJ) | No closed form | MH (Fisher-z / vine) |
 
 > **Net effect.** A tree of probit Rasch, 2PL, 3PL and GRM nodes with the
-> default priors is pure Gibbs apart from the GRM Cowles step and any
-> estimated correlation. MH enters only where no closed form exists: logit,
-> GPCM and custom nodes; LogNormal slopes; HalfNormal variance priors; LKJ
-> correlations; estimated slope variances.
+> default priors is Gibbs apart from the GRM Cowles step, the item step of
+> binary nodes (§3.9, which has nothing to tune) and any estimated
+> correlation. MH is needed for validity only where no closed form exists:
+> logit, GPCM and custom nodes; LogNormal slopes; HalfNormal variance priors;
+> LKJ correlations; estimated slope variances.
 
 ## 2.3 Why probit is the default, and how logit fits in
 
@@ -342,9 +343,15 @@ freeze iteration.
 
 ## 3.9 Moves that improve mixing
 
-Three moves leave the target invariant and only speed up mixing
+Four moves leave the target invariant and only speed up mixing
 (`full_conditionals.md` §5):
 
+-   **Item step** at binary probit nodes (`_mh_items_collapsed`): a, b and c
+    of each item move with Z (and U) integrated out, by a Metropolis-Hastings
+    step whose proposal is one Newton step plus t noise; U and Z are redrawn
+    right after it. Given Z, steep and extreme items otherwise crawl. Items
+    with a parameter shared or correlated across nodes are left to the pooled
+    draws.
 -   **Cowles step** for ordered GRM thresholds: a joint random walk on
     (τ₁, log gaps) with Z integrated out, then Z redrawn, so the thresholds
     are not confined to the narrow gap between neighbouring latent
@@ -653,7 +660,7 @@ irtree/                              # repository root
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
 │   ├── conftest.py
-│   └── test_*.py                    # 51 files, one per module or capability
+│   └── test_*.py                    # 52 files, one per module or capability
 ├── notebooks/
 │   └── tests/                       # the inspectable test notebooks (00–50)
 └── replication/                     # the runs behind Sections 6 and 7 of the paper
