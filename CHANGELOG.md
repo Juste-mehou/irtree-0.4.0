@@ -6,6 +6,14 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (item coefficients at mixed nodes)
+- At a node with both binary and ordered items, the coefficient of an item
+  covariate barely moved, so chains of any usual length disagreed (#30). The step
+  that moves a coefficient together with the item locations skipped these nodes.
+  It now covers them, probit or logit, with or without shared locations. Rerun
+  fits with item covariates at a mixed node. Other models give the same draws as
+  before.
+
 ### Fixed (slow mixing of items at binary probit nodes)
 - The slopes of steep items, and of items that almost everyone passes or fails,
   barely moved at probit 2PL and 3PL nodes: a run of 16,000 iterations could be
