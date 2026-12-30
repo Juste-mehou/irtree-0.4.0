@@ -1517,15 +1517,17 @@ def _build_reason_text(name: str, rep) -> str:
 
         # --- Heidelberger-Welch ---
         hw = rep.hw_passed.get(name, True)
-        if hw:
-            lines.append("<b>Heidelberger-Welch</b>: PASS | the partial-sum process is "
-                         "consistent with a stationary distribution.")
+        n_disc = rep.hw_n_discarded.get(name)
+        if hw and n_disc:
+            lines.append(f"<b>Heidelberger-Welch</b>: PASS | only after discarding the first "
+                         f"{100 * n_disc / rep.n_samples:.0f}% of the draws. A longer warm-up "
+                         "may be needed.")
+        elif hw:
+            lines.append("<b>Heidelberger-Welch</b>: PASS | the cumulative sum of the draws is "
+                         "consistent with a constant mean.")
         else:
-            n_disc = rep.hw_n_discarded.get(name)
-            disc_s = ("even after discarding up to 50%"
-                      if n_disc is None else f"after discarding {n_disc} samples")
-            lines.append(f"<b>Heidelberger-Welch</b>: FAIL | non-stationary {disc_s} "
-                         "(the whole distribution, not just the mean, is still drifting).")
+            lines.append("<b>Heidelberger-Welch</b>: FAIL | non-stationary even after "
+                         "discarding up to 50% (the mean is still drifting).")
 
         # --- the both-tests rule, stated inline for this parameter ---
         geweke_ok = (gstat != "not_converged")
@@ -1533,7 +1535,7 @@ def _build_reason_text(name: str, rep) -> str:
             lines.append("<em>Both stationarity tests reject → this is a hard FAIL.</em>")
         elif (not geweke_ok) or (not hw):
             lines.append("<em>One stationarity test passes, the other flags → WARN "
-                         "(the tests detect different kinds of drift).</em>")
+                         "(one compares two segments, the other uses the whole chain).</em>")
 
     # --- R-hat (multi-chain only) ---
     rv = rep.rhat_values.get(name)

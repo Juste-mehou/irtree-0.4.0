@@ -130,6 +130,27 @@ def test_one_chain_uses_both_tests_and_the_chosen_level(capsys):
     assert strict.geweke_status["b_1_1"] != "converged"
 
 
+def test_heidelberger_welch_pass_after_a_discard_is_reported(capsys):
+    X = np.stack([_ar1(3000, 1, 0.3, 11), _ar1(3000, 1, 0.3, 9)], axis=2)
+    X[:450, 0, 1] += 2                                        # a late warm-up: first 15%
+    rep = _report(X, ["b_1_1", "b_1_2"])
+    assert rep.hw_n_discarded == {"b_1_1": 0, "b_1_2": 600}
+    dg.console_summary(rep)
+    out = capsys.readouterr().out
+    assert "1 of 2 passed only after discarding early draws (up to 20%)  [b_1_2]" in out
+    assert "only after discarding the first 20%" in _build_reason_text("b_1_2", rep)
+    assert "only after" not in _build_reason_text("b_1_1", rep)
+
+
+def test_heidelberger_welch_tests_the_mean_only():
+    x = _ar1(4000, 1, 0.3, 8)[:, 0]
+    spread, shift = x.copy(), x.copy()
+    spread[2000:] *= 3                                        # same mean, larger spread
+    shift[2000:] += 1
+    assert dg.heidelberger_welch(spread) == (True, 0)
+    assert dg.heidelberger_welch(shift)[1] != 0
+
+
 def test_autocorrelation_does_not_set_the_status():
     """A slow chain that ran long enough passes."""
     X = _ar1(40000, 4, 0.98, 10)[:, :, None]

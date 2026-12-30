@@ -681,11 +681,11 @@ def heidelberger_welch(
 
     WHY THIS COMPLEMENTS GEWEKE
     ---------------------------
-    Geweke tests only the mean (first vs last segment).  A chain can have
-    a stable mean while its variance or higher-order moments still drift —
-    exactly the signature of slow mixing in strongly autocorrelated chains.
-    The Cramér-von Mises statistic on the full partial-sum process detects
-    this drift pattern regardless of which moment is non-stationary.
+    Both tests concern the mean of the chain.  Geweke compares the means of
+    two segments; the Cramér-von Mises statistic uses the whole path of
+    partial sums, so it also sees a shift that the two segments miss.  Neither
+    test detects a change in spread around a constant mean: with several
+    chains, the folded split R-hat does.
 
     Parameters
     ----------
@@ -938,7 +938,9 @@ class DiagnosticReport:
         Whether each parameter passed H-W stationarity (after any discard).
     hw_n_discarded : dict[str, int or None]
         Number of leading observations discarded before the H-W test passed.
-        0 = passed immediately; None = never passed (FAIL).
+        0 = passed immediately; None = never passed.  A pass after a discard
+        is reported but sets no status: at HW_ALPHA, at least 5% of the
+        parameters of a stationary chain fail the first test by chance.
     geweke_status : dict[str, str]
         Progressive-discard Geweke result per parameter (geweke_sweep):
         'converged', 'converged_after_burnin' or 'not_converged'.
@@ -1529,6 +1531,13 @@ def console_summary(report: DiagnosticReport) -> None:
             f"[{', '.join(hw_fail[:5])}{'...' if len(hw_fail) > 5 else ''}]"
             if hw_fail else None,
         )
+        hw_late = [n for n in report.param_names
+                   if (report.hw_n_discarded.get(n) or 0) > 0]
+        if hw_late:
+            pct = 100 * max(report.hw_n_discarded[n] for n in hw_late) / report.n_samples
+            print(f"⚠ Stationarity (H-W   ):   {len(hw_late)} of {len(report.hw_passed)} "
+                  f"passed only after discarding early draws (up to {pct:.0f}%)  "
+                  f"{_some(hw_late)}; at least {HW_ALPHA:.0%} are expected by chance")
 
     else:
         # Convergence (R-hat)

@@ -6,6 +6,15 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (Heidelberger-Welch: what it tests, and passes after a discard)
+- The console and the HTML report now say when parameters pass the
+  Heidelberger-Welch test only after early draws are discarded (one chain). This
+  was visible only in the `hw_n_discarded` column. Statuses do not change: at the
+  5% level, at least 5% of the parameters of a stationary chain fail the first
+  test by chance.
+- The docstring and the HTML report said that the test detects drift in any
+  moment. It detects drift in the mean only.
+
 ### Changed (the chains start in different places)
 - `irtree_fit(starts="spread")` and `.fit(starts="spread")`, the default: chain 1
   starts as before, and each later chain from the same values moved at random

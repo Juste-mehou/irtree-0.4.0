@@ -515,7 +515,13 @@ sample size is below 400, or the Monte Carlo standard error of the mean is above
 | MCSE | how far may the posterior mean be from its exact value, because the run is finite? |
 
 With one chain there is no R-hat, and the Geweke and Heidelberger-Welch tests
-take its place. With several chains these two tests are not computed. The
+take its place. Both look for drift in the mean. When a parameter fails, the test
+is repeated without the first 10% of the draws, then 20%, up to 50%. The discard
+is a diagnosis only: the estimates still use every kept draw, so run again with a
+longer warm-up. A parameter that passes Geweke only after a discard is a WARN. For
+Heidelberger-Welch the console says how many parameters needed one, without
+changing their status, because at least 5% do by chance. With several chains
+these two tests are not computed. The
 autocorrelations are reported to help explain a low effective sample size and set
 no status. The usual remedy for a flag is a longer run; thinning does not help.
 

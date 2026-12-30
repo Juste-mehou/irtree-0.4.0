@@ -1372,7 +1372,7 @@ length of the run, which a cutoff at one lag does not.
 |----|----|----|----|
 | R-hat | undefined (raises) | yes | Rank-normalized split R-hat, the larger of the unfolded (location) and folded (spread) versions (Vehtari et al., 2021) |
 | Geweke | yes | not computed | First 10% vs last 50%, spectral variances; a sweep over later starts gives the recommended burn-in |
-| Heidelberger-Welch | yes | not computed | Cramér–von Mises on the normalized cumulative sum, progressive discard up to 50% (no half-width test) |
+| Heidelberger-Welch | yes | not computed | Cramér–von Mises on the normalized cumulative sum, progressive discard up to 50% (no half-width test). Tests the mean only. A pass after a discard is reported but sets no status, because at least 5% of the parameters of a stationary chain fail the first test by chance |
 | ESS bulk / tail | yes | yes | Split chains, with the between-chain variance (Vehtari et al., 2021). Bulk: rank-normalized draws. Tail: the smaller ESS of the indicators of the 5% and 95% quantiles |
 | MCSE, MCSE/SD | yes | yes | Error of the posterior mean: SD/√(ESS of the draws themselves, not of their ranks) |
 | ACF | yes | first chain | For information; lags match the SAS PROC MCMC convention |
