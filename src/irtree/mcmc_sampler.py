@@ -29,6 +29,8 @@ _latent_resid), so masks, discriminations, offsets and node types are
 handled in one place.
 
 1. Node loop (one node at a time)
+     binary probit, first: the item step with Z (and U) integrated out
+                     (_mh_items_collapsed) on the node's own a, b, c; then
      binary probit   sample_Z -> gibbs_b (unless b is shared/correlated/logit)
                      -> a: gibbs_a (bounded prior) or _mh_discrimination
                         (LogNormal), unless a is shared or correlated
@@ -173,6 +175,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 from scipy import stats as _stats
+from scipy.special import expit, log_expit, log_ndtr
 from scipy.special import ndtr as _Phi
 from scipy.special import ndtri as _Phi_inv
 
@@ -1615,6 +1618,214 @@ def _build_adapt_states(
                 n_warmup, target=target_accept(1), evidence=evidence)
 
     return states
+
+
+_ITEM_STEP_DF = 5.0          # degrees of freedom of the t proposal
+_ITEM_STEP_MIN_EIG = 0.02    # below this the observed curvature is not used
+_HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
+
+
+def _mh_items_collapsed(
+    y, row_idx, col_idx, theta, offset, a, b, c, *,
+    a_prior, b_mean, b_var, c_prior, free_a, rng,
+):
+    """Metropolis-Hastings step on the item parameters of a binary probit node,
+    with the latent responses (and the 3PL guessing indicators) integrated out.
+
+    Given the latent Z, one response carries one unit of information about
+    eta = a (theta - b + offset); the response itself carries much less when
+    eta is far from 0.  A sampler that only alternates Z and the parameters
+    moves as if it had the first amount, so steep and extreme items mix very
+    slowly.  This step targets p(q | theta, y) directly, with
+    q = (log a, b, logit c) per item, restricted to the free entries (b alone
+    at a Rasch or common-slope node).  The caller must redraw U and Z right
+    after it, before anything else reads them: the two together are then a
+    valid joint update of (q, U, Z).
+
+    The proposal is one Newton step on log p(q | theta, y) plus multivariate-t
+    noise with the matching scale, so there is nothing to tune.  The curvature
+    uses the observed information in eta (between 0 and 1 per response).  At a
+    3PL node it can fail to be positive definite, and the complete-data
+    information is used instead.  Both depend on the current state only, and
+    the Hastings ratio accounts for them.  Items are independent given theta,
+    so each is accepted on its own.
+
+    Parameters
+    ----------
+    y        : ndarray [P, I] of 0/1 responses (read on the listed cells only)
+    row_idx, col_idx : the observed cells of the node
+    theta    : ndarray [P]
+    offset   : ndarray [P, I] or None, the raw covariate linear predictor
+    a        : ndarray [I] or None (Rasch: slope 1)
+    b        : ndarray [I]
+    c        : ndarray [I] or None (no guessing)
+    a_prior  : the prior of a with its current variance; read when free_a
+    b_mean, b_var : current Normal prior of b
+    c_prior  : Beta prior of c; read when c is given
+    free_a   : False to hold a fixed (Rasch, common slope)
+
+    Returns
+    -------
+    a, b, c, accepted : new values (a and c stay None when given as None) and
+        a boolean [I] array
+    """
+    I = len(b)
+    df = _ITEM_STEP_DF
+    free = [k for k, use in enumerate((free_a, True, c is not None)) if use]
+    a0 = np.ones(I) if a is None else np.asarray(a, dtype=np.float64)
+    b0 = np.asarray(b, dtype=np.float64)
+
+    th = theta[row_idx]
+    off = 0.0 if offset is None else offset[row_idx, col_idx]
+    ones = y[row_idx, col_idx] == 1
+    s = np.where(ones, 1.0, -1.0)
+    n = np.bincount(col_idx, minlength=I).astype(np.float64)
+
+    def total(v):
+        return np.bincount(col_idx, weights=v, minlength=I)
+
+    lognormal = free_a and isinstance(a_prior, LogNormalPrior)
+    if free_a:
+        mu_a = float(getattr(a_prior, "mean", 1.0))
+        var_a = float(getattr(a_prior, "variance", 0.5))
+        lo_a = getattr(a_prior, "lower", None)
+        hi_a = getattr(a_prior, "upper", None)
+    if c is not None:
+        al = float(getattr(c_prior, "alpha", 5.0))
+        be = float(getattr(c_prior, "beta", 17.0))
+
+    def geometry(a_, b_, gam_):
+        """Log target, Newton mean and Cholesky factor of the curvature at q."""
+        e = a_[col_idx] * (th - b_[col_idx] + off)
+        se = s * e
+        lp = log_ndtr(se)
+        # phi(se) / Phi(se), capped at |se| + 1 (it never exceeds that) against
+        # rounding far in the tail.  It only shapes the proposal.
+        lam = np.minimum(np.exp(np.minimum(-0.5 * se * se - _HALF_LOG_2PI - lp, 30.0)),
+                         np.abs(se) + 1.0)
+        K = np.clip(lam * (lam + se), 0.0, 1.0)
+        g = np.zeros((I, 3))
+        H = np.zeros((I, 3, 3))
+        if c is None:
+            loglik, w, E, X = lp, 1.0, K, None
+        else:
+            l0, l1 = log_expit(gam_), log_expit(-gam_)     # log c, log(1 - c)
+            loglik = np.where(ones, np.logaddexp(l0[col_idx], l1[col_idx] + lp),
+                              l1[col_idx] + lp)
+            # w: probability that the response came from the ability process
+            w = np.where(ones, np.exp(l1[col_idx] + lp - loglik), 1.0)
+            missing = np.where(ones, w * (1.0 - w), 0.0)
+            E, X = K * w - missing * lam * lam, missing * lam
+        score = s * lam * w                                # d loglik / d eta
+        lt = total(loglik)
+        g[:, 0] = total(score * e)
+        g[:, 1] = -a_ * total(score)
+
+        def fill(M, W):
+            M[:, 0, 0] = total(W * e * e)
+            M[:, 0, 1] = M[:, 1, 0] = -a_ * total(W * e)
+            M[:, 1, 1] = a_ * a_ * total(W)
+
+        fill(H, E)
+        prior = np.zeros((I, 3))                           # prior curvature
+        if free_a:
+            if lognormal:                  # LogNormal(mu, var): Normal in log a
+                u = np.log(a_)
+                lt = lt - 0.5 * (u - mu_a) ** 2 / var_a
+                g[:, 0] -= (u - mu_a) / var_a
+                prior[:, 0] = max(1.0 / var_a, 1.0)
+            else:                          # (truncated) Normal on a, in log a
+                lt = lt - 0.5 * (a_ - mu_a) ** 2 / var_a + np.log(a_)
+                g[:, 0] += 1.0 - a_ * (a_ - mu_a) / var_a
+                prior[:, 0] = a_ * a_ / var_a + 1.0
+                if lo_a is not None:
+                    lt = np.where(a_ < lo_a, -np.inf, lt)
+                if hi_a is not None:
+                    lt = np.where(a_ > hi_a, -np.inf, lt)
+        lt = lt - 0.5 * (b_ - b_mean) ** 2 / b_var
+        g[:, 1] -= (b_ - b_mean) / b_var
+        prior[:, 1] = 1.0 / b_var
+
+        if c is not None:
+            c_ = expit(gam_)
+            lt = lt + al * log_expit(gam_) + be * log_expit(-gam_)
+            g[:, 2] = (total(np.where(ones, 1.0 - w, 0.0)) - c_ * n
+                       + al - (al + be) * c_)
+            H[:, 0, 2] = H[:, 2, 0] = total(X * e)
+            H[:, 1, 2] = H[:, 2, 1] = -a_ * total(X)
+            H[:, 2, 2] = c_ * (1.0 - c_) * (n + al + be) - total(missing)
+
+        diag = np.arange(3)
+        H[:, diag, diag] += prior
+        g, H = g[:, free], H[:, free][:, :, free]
+        if c is not None:
+            full = np.zeros((I, 3, 3))                     # complete data: PD
+            fill(full, K * w)
+            full[:, 2, 2] = c_ * (1.0 - c_) * (n + al + be)
+            full[:, diag, diag] += prior
+            full = full[:, free][:, :, free]
+            d = 1.0 / np.sqrt(np.einsum("ijj->ij", full))
+            smallest = np.linalg.eigvalsh(H * d[:, :, None] * d[:, None, :])[:, 0]
+            H = np.where((smallest > _ITEM_STEP_MIN_EIG)[:, None, None], H, full)
+
+        # A tiny relative ridge keeps the factorization safe in rounding.
+        k = len(free)
+        H = H * (1.0 + 1e-8 * np.eye(k))
+        L = np.linalg.cholesky(H)
+        mean = np.linalg.solve(H, g[:, :, None])[:, :, 0]
+        return lt, mean, L
+
+    def log_q(x, q_from, newton, L):
+        """t log density of proposing x from q_from (up to a constant)."""
+        r = np.einsum("ikj,ik->ij", L, x - q_from - newton)
+        return (np.log(np.einsum("ijj->ij", L)).sum(axis=1)
+                - 0.5 * (df + len(free)) * np.log1p((r * r).sum(axis=1) / df))
+
+    # The step works inside a wide box; outside it (a = 0, or a parameter far
+    # beyond any plausible value) the other draws move the item.  Requiring
+    # both ends of a move to lie inside keeps the step reversible.
+    def inside(q):
+        ok = np.abs(q[:, 1]) < 1e4
+        if free_a:
+            ok &= (q[:, 0] > -12.0) & (q[:, 0] < 7.0)
+        if c is not None:
+            ok &= np.abs(q[:, 2]) < 25.0
+        return ok
+
+    q = np.zeros((I, 3))
+    if free_a:
+        q[:, 0] = np.log(np.where(a0 > 0, a0, 1.0))
+    q[:, 1] = b0
+    if c is not None:
+        c0 = np.clip(np.asarray(c, dtype=np.float64), 1e-300, 1.0 - 1e-16)
+        q[:, 2] = np.log(c0) - np.log1p(-c0)
+    in_now = inside(q) & (a0 > 0 if free_a else True)
+    q = np.where(in_now[:, None], q, 0.0)          # placeholder, never accepted
+
+    def unpack(qq):
+        return (np.exp(qq[:, 0]) if free_a else a0), qq[:, 1], qq[:, 2]
+
+    lt, newton, L = geometry(*unpack(q))
+    noise = rng.standard_normal((I, len(free)))
+    noise /= np.sqrt(rng.chisquare(df, I) / df)[:, None]
+    move = newton + np.linalg.solve(np.swapaxes(L, 1, 2), noise[:, :, None])[:, :, 0]
+    q_new = q.copy()
+    q_new[:, free] += move
+    in_new = inside(q_new)
+    q_new = np.where(in_new[:, None], q_new, q)
+
+    lt_new, newton_new, L_new = geometry(*unpack(q_new))
+    log_ratio = (lt_new - lt
+                 + log_q(q[:, free], q_new[:, free], newton_new, L_new)
+                 - log_q(q_new[:, free], q[:, free], newton, L))
+    accepted = (np.log(rng.uniform(size=I)) < log_ratio) & in_now & in_new
+
+    a_out, b_out, c_out = a, np.where(accepted, q_new[:, 1], b0), c
+    if free_a:
+        a_out = np.where(accepted, np.exp(q_new[:, 0]), a0)
+    if c is not None:
+        c_out = np.where(accepted, expit(q_new[:, 2]), c)
+    return a_out, b_out, c_out, accepted
 
 
 # ===========================================================================
@@ -3146,6 +3357,33 @@ def run_chain(
             # paths are identical to the pre-covariate code. Single source of
             # truth shared with the residualization offset below.
             _offset = _node_offset(r, params, cov_index, data)
+
+            # ----------------------------------------------------------
+            # Items of a binary probit node, with Z (and U) integrated out
+            # ----------------------------------------------------------
+            # Runs before U and Z are drawn below, and before anything that
+            # uses a_r, b_r or c_r.  Items whose a, b or c is shared or
+            # correlated across nodes are left to the pooled draws.
+            if (d_info.is_augmentable and not d_info.is_polytomous
+                    and not d_info.is_mixed
+                    and not (a_node_in_shared[r] or a_node_in_a_corr[r]
+                             or b_node_in_shared[r] or b_node_in_b_corr[r]
+                             or (d_info.has_guessing and c_node_in_shared[r]))):
+                _free_a = a_r is not None and not _common_a[r]
+                _a_new, _b_new, _c_new, _ = _mh_items_collapsed(
+                    data.Y_star[r], row_idx, col_idx, theta_r, _offset,
+                    a_r, b_r, c_r if d_info.has_guessing else None,
+                    a_prior=_a_prior_now(r) if _free_a else None,
+                    b_mean=params["b.mean"][g_b]["b"], b_var=tau2_r,
+                    c_prior=priors.resolve("c", r) if d_info.has_guessing else None,
+                    free_a=_free_a, rng=rng,
+                )
+                params["b"][g_b] = b_r = _b_new
+                if _free_a:
+                    params["a"][g_a] = a_r = _a_new
+                if d_info.has_guessing:
+                    params["c"][g_c] = c_r = _c_new
+
             # _offset is the RAW covariate linear predictor.  Passed directly to
             # sample_Z / log_prob (they apply a_i themselves).  But wherever we
             # subtract it from Z to residualise for a Gibbs draw, Z lives on the

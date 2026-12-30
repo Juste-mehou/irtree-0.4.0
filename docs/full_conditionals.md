@@ -24,6 +24,8 @@ Derivations of the full conditional distributions used by the Gibbs and MH updat
 > - **New:** non-augmented nodes (logit 2PL/3PL, GPCM/PCM, custom) and groups that mix
 >   probit and logit members (§3.4–3.5); moves that improve mixing (§5: Cowles step,
 >   location move, interweaving); the logistic-equivalent rescaling (§1.1).
+> - **Item step** (§5.4): binary probit nodes first move their own item parameters
+>   with Z (and U) integrated out.
 
 **Notation used throughout:**
 
@@ -952,7 +954,7 @@ whose hyperprior is a `HalfNormalPrior` (§4).
 
 ## 5. Moves that improve mixing
 
-Each update in §2–§3 is a valid step on its own. Three extra moves exist because some directions of the posterior are crossed very slowly by one-block-at-a-time updates. Each leaves the target invariant, so adding it never changes what the chain converges to, only how fast.
+Each update in §2–§3 is a valid step on its own. Four extra moves exist because some directions of the posterior are crossed very slowly by one-block-at-a-time updates. Each leaves the target invariant, so adding it never changes what the chain converges to, only how fast.
 
 ### 5.1 Cowles step for ordered thresholds
 
@@ -1003,6 +1005,34 @@ is an exact Gibbs step in the centred parameterization, and it leaves every like
 - κ step: $(\mu_g, \kappa)$ are drawn jointly from the regression $\eta_i = \mu_g - q_i^\top\kappa + e_i$.
 - β step: $\beta$ is drawn jointly with a shift $c$ of the origin (§5.2) from $\zeta_{pd} + c - m_{pd} = x_p^\top\beta + e_p$, where $c$ has the Gaussian kernel of the location move without its θ term.
 
+### 5.4 Item step with $Z$ integrated out (binary probit nodes)
+
+**The problem.** Given $Z$, one response carries one unit of information about $\eta = a_i(\theta_{pr} - b_{ir} + \text{offset}_{pir})$. The response itself carries $\phi(\eta)^2 / [\Phi(\eta)\,(1-\Phi(\eta))]$, which is $0.64$ at $\eta = 0$ and $0.015$ at $\eta = 3$. A sampler that alternates $Z$ and $(a_i, b_{ir})$ converges at a rate set by the fraction of information that is missing (Liu, Wong and Kong, 1994). It takes steps sized for the first quantity in a posterior whose width is set by the second, so steep and extreme items mix very slowly. Drawing $a$ and $b$ jointly given $Z$ does not remove this.
+
+**The step.** For each item $i$ of a binary probit node, let $q_i = (\log a_i,\ b_{ir},\ \text{logit}\,c_i)$, keeping the free entries only ($b$ alone at a Rasch node or under a common discrimination; $\log a, b$ at a 2PL node; all three at a 3PL node). Integrate $Z$, and at a 3PL node $U$, out. With $s_{pi} = 2Y^*_{pir} - 1$ the target is
+
+$$\log \pi(q_i \mid \theta, Y^*) = \sum_{p:\,T_r[p,i]=1} \log \Pr(Y^*_{pir} \mid q_i, \theta) + \log p(a_i) + \log p(b_{ir}) + \log p(c_i) + \log |J|,$$
+
+where $\Pr(Y^* = 1) = c + (1-c)\,\Phi(\eta)$ ($c = 0$ without guessing) and $J$ is the Jacobian of the change to $q$ ($a_i$ for a truncated Normal prior on $a$, nothing for a LogNormal prior, which is Normal on $\log a$; $c_i(1-c_i)$ for $c$).
+
+**Proposal** (Gamerman, 1997). One Newton step from the current value, with multivariate $t$ noise on 5 degrees of freedom:
+
+$$q' \sim t_5\!\left(q + H(q)^{-1} g(q),\; H(q)^{-1}\right),$$
+
+with $g$ the gradient of $\log\pi$. $H$ is the curvature built from the observed information in $\eta$. Without guessing, write $\lambda = \phi(s\eta)/\Phi(s\eta)$ and $K = \lambda(\lambda + s\eta) = 1 - \operatorname{Var}(Z \mid Y^*)$, which lies in $[0, 1]$:
+
+$$H = \sum_p K_{pi}\, J_{pi} J_{pi}^{\top} + \text{prior curvature}, \qquad J_{pi} = \left(\eta_{pi},\; -a_i\right)^{\top}.$$
+
+At a 3PL node the guessing indicator is missing too. With $w = \Pr(U = 0 \mid \cdot)$, $K$ becomes $wK - w(1-w)\lambda^2$ and $\text{logit}\,c$ gets its own row and column. That matrix need not be positive definite; when it is not (or nearly not), the complete-data information replaces it. Accept $q'$ with probability
+
+$$\min\!\left\{1,\; \frac{\pi(q')\; t_5(q;\, q', H(q'))}{\pi(q)\; t_5(q';\, q, H(q))}\right\}.$$
+
+The curvature affects only how fast the chain moves, not where it converges, because the same function of the state is used in both directions. Items are independent given $\theta$, so each is accepted on its own. There is nothing to tune during warm-up.
+
+**Order.** The step runs first in the node's update. $U$ and $Z$ are redrawn immediately after it, so the pair is a joint update of $(q_i, U_{\cdot i}, Z_{\cdot i})$; no block that conditions on $Z$ runs in between. The exact draws of §3.1a, §2.2, §2.4 and §3.2 then follow unchanged. They keep the chain moving where they are the better move (slopes near 0) and in the far corners where the step does not act ($\log a_i$ outside $(-12, 7)$, $|b_{ir}| \ge 10^4$).
+
+It applies to probit Rasch, 2PL and 3PL nodes (and two-category probit GRM nodes, which are the same model). Items whose $a$, $b$ or $c$ is shared or correlated across nodes keep the pooled draws only. Implemented in `mcmc_sampler._mh_items_collapsed()`.
+
 ## 6. Summary table
 
 Defaults are marked (default). "Gibbs" means an exact draw from the full conditional; "MH" a Metropolis-Hastings step tuned during warm-up.
@@ -1035,6 +1065,7 @@ Defaults are marked (default). "Gibbs" means an exact draw from the full conditi
 | a-correlation group variances | Half-Normal(0, 0.5) on the SD (default under LKJ/fixed) | none | MH on $\log v$ | 2.13 |
 | β, κ, γ (one vector per group) | $\mathcal{N}(\mu_0, \tau^2_g I)$ | Multivariate Normal (pooled over member nodes) | Gibbs; MH with a logit member | 2.11.1, 3.4 |
 | missing $X$, $Q$, $W$ features | $\mathcal{N}(0, 1)$ per feature (default) | Multivariate Normal, given observed features | Gibbs; MH for units a logit node uses | 2.11.2, 3.4 |
+| $(a_i, b_{ir}, c_i)$ of a binary probit node, own parameters | their priors | none ($Z$, $U$ integrated out) | MH move per item, then $U$, $Z$ redrawn | 5.4 |
 | common θ/b location | (priors of θ and b) | Normal | Gibbs move | 5.2 |
 | κ given $b - Q\kappa$; β given $\theta + X\beta$ | (coefficient prior) | Multivariate Normal | Gibbs move (ASIS) | 5.3 |
 
@@ -1047,6 +1078,7 @@ Defaults are marked (default). "Gibbs" means an exact draw from the full conditi
 - Albert, J. H., & Chib, S. (1993). Bayesian analysis of binary and polychotomous response data. *Journal of the American Statistical Association*, 88(422), 669–679.
 - Béguin, A. A., & Glas, C. A. W. (2001). MCMC estimation and some model-fit analysis of multidimensional IRT models. *Psychometrika*, 66(4), 541–561.
 - Cowles, M. K. (1996). Accelerating Monte Carlo Markov chain convergence for cumulative-link generalized linear models. *Statistics and Computing*, 6(2), 101–111.
+- Gamerman, D. (1997). Sampling from the posterior distribution in generalized linear mixed models. *Statistics and Computing*, 7(1), 57–68.
 - Gelman, A. (2006). Prior distributions for variance parameters in hierarchical models. *Bayesian Analysis*, 1(3), 515–534.
 - Haley, D. C. (1952). *Estimation of the dosage mortality relationship when the dose is subject to error* (Technical Report No. 15). Applied Mathematics and Statistics Laboratory, Stanford University.
 - Johnson, V. E., & Albert, J. H. (1999). *Ordinal Data Modeling*. Springer, Ch. 4.
