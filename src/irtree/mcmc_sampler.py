@@ -5123,12 +5123,13 @@ def run_chain(
             #     eta = b - Q kappa;  kappa ~ p(kappa | eta);  b = eta + Q kappa
             # is an exact Gibbs step in the centered parameterization, and it
             # leaves every likelihood term (Z, logit caches) unchanged.
-            def _asis_draw(Y_c, D_c, prec_e, prior_var, prior_mu):
-                """kappa | eta for Y_c[u, j] = D_c[u] . c + e, e ~ N(0, 1/prec_e[u])."""
+            def _asis_draw(y_sum, n_obs, D_c, prec_e, prior_var, prior_mu):
+                """c | y for y[u, j] = D_c[u] . c + e, e ~ N(0, 1/prec_e[u]), from
+                the sum y_sum[u] of the n_obs[u] values of each unit u."""
                 K_c = D_c.shape[1]
-                w = prec_e * Y_c.shape[1]                       # [U]
+                w = prec_e * n_obs                              # [U]
                 A = np.eye(K_c) / prior_var + D_c.T @ (w[:, None] * D_c)
-                h = np.full(K_c, prior_mu / prior_var) + D_c.T @ (prec_e * Y_c.sum(axis=1))
+                h = np.full(K_c, prior_mu / prior_var) + D_c.T @ (prec_e * y_sum)
                 return _gibbs._mvn_from_precision(A, h, rng)
 
             for g, grp in enumerate(cov_index.q_groups):
@@ -5137,46 +5138,74 @@ def run_chain(
                 if set(members) != set(grp) or any(
                         cov_index.q_node_to_group[r] != g for r in members):
                     continue            # some node sharing b does not use kappa
-                if b_node_in_b_corr[grp[0]] or isinstance(params["b"][gb], NodeBParams):
+                if b_node_in_b_corr[grp[0]]:
                     continue
-                b_arr = np.asarray(params["b"][gb], dtype=np.float64)
-                which = "b.poly" if b_arr.ndim == 2 else "b"
-                mu_b, tau2_b = _b_prior(gb, which)
+                b_cur = params["b"][gb]
                 Qd = _cov_matrices(params, data)[1][:, cov_index.q_idx[g]]
                 kap = np.asarray(params["kappa"][g], dtype=np.float64)
                 shift = Qd @ kap                                  # [I]
-                eta = b_arr - (shift[:, None] if b_arr.ndim == 2 else shift)
-                eta2 = eta if eta.ndim == 2 else eta[:, None]
                 tau2_k, _hp_k, mu_k = _coef_prior("kappa", g, grp[0])
-                # eta_ij ~ N(mu_b - q_i'kappa, tau2_b)  =>  mu_b - eta_ij = q_i'kappa + e
-                hp_b = _b_hyper[gb][which]
-                if hp_b is None:
-                    kap_new = _asis_draw(mu_b - eta2, Qd, np.full(I, 1.0 / tau2_b),
-                                         tau2_k, mu_k)
-                else:
-                    # An estimated mean is the intercept of this regression.
-                    # Drawing it jointly with kappa keeps both mixing when the
-                    # covariates are not centred.
-                    K_q = Qd.shape[1]
-                    drawn = _asis_draw(eta2, np.column_stack([np.ones(I), -Qd]),
-                                       np.full(I, 1.0 / tau2_b),
-                                       np.r_[hp_b[1], np.full(K_q, tau2_k)],
-                                       np.r_[hp_b[0], np.full(K_q, mu_k)])
-                    params["b.mean"][gb][which] = float(drawn[0])
-                    kap_new = drawn[1:]
+                # One slot of locations per item format: "b" or "b.poly", and
+                # both "b.binary" and "b.poly" at a mixed node.  In slot s,
+                #     eta_ij ~ N(mu_s - q_i'kappa, tau2_s)
+                # (j runs over the thresholds of item i), so all slots inform
+                # one kappa, each with its own mean and precision.
+                eta, y_sum = {}, np.zeros(I)
+                n_loc, prec_loc = np.zeros(I), np.zeros(I)
+                free_means, columns, col_var, col_mu = [], [], [], []
+                for which, hp_b in _b_hyper[gb].items():
+                    items = (np.arange(I) if not isinstance(b_cur, NodeBParams)
+                             else b_cur.bin_idx if which == "b.binary" else b_cur.poly_idx)
+                    loc = np.asarray(_b_slot(b_cur, which), dtype=np.float64)
+                    loc = loc if loc.ndim == 2 else loc[:, None]
+                    eta[which] = (items, loc - shift[items][:, None])
+                    mu_b, tau2_b = _b_prior(gb, which)
+                    n_loc[items], prec_loc[items] = loc.shape[1], 1.0 / tau2_b
+                    if hp_b is None:
+                        y_sum[items] = (eta[which][1] - mu_b).sum(axis=1)
+                    else:
+                        # An estimated mean is an intercept of this regression.
+                        # Drawing it jointly with kappa keeps both mixing when
+                        # the covariates are not centred.
+                        y_sum[items] = eta[which][1].sum(axis=1)
+                        free_means.append(which)
+                        columns.append(np.isin(np.arange(I), items).astype(np.float64))
+                        col_var.append(hp_b[1])
+                        col_mu.append(hp_b[0])
+                K_q = Qd.shape[1]
+                drawn = _asis_draw(y_sum, n_loc, np.column_stack([*columns, -Qd]), prec_loc,
+                                   np.r_[col_var, np.full(K_q, tau2_k)],
+                                   np.r_[col_mu, np.full(K_q, mu_k)])
+                for k_, which in enumerate(free_means):
+                    params["b.mean"][gb][which] = float(drawn[k_])
+                kap_new = drawn[len(free_means):]
                 new_shift = Qd @ kap_new
                 params["kappa"][g] = kap_new
-                params["b"][gb] = eta + (new_shift[:, None] if b_arr.ndim == 2 else new_shift)
-                if b_arr.ndim == 2:
+                for which, (items, eta_s) in eta.items():
+                    loc = eta_s + new_shift[items][:, None]
+                    if which == "b.poly" and isinstance(b_cur, NodeBParams):
+                        b_cur.b_poly = loc
+                    elif which == "b.poly":
+                        params["b"][gb] = loc
+                    elif which == "b.binary":
+                        b_cur.b_binary = loc[:, 0]
+                    else:
+                        params["b"][gb] = loc[:, 0]
+                if "b.poly" in eta:
                     # At an augmented GRM node q'kappa sits in the mean of Z
                     # and tau in its cut points.  Both just moved by delta_i,
                     # so Z moves by a_i delta_i as well; otherwise the latent
                     # responses would no longer match their outcomes or the
-                    # latent regression.  (A binary node needs nothing: its
+                    # latent regression.  (A binary item needs nothing: its
                     # location b - q'kappa is unchanged.)
                     delta = new_shift - shift
                     for r_m in members:
-                        if dispatch[r_m].is_augmentable and dispatch[r_m].is_polytomous:
+                        if not dispatch[r_m].is_augmentable:
+                            continue
+                        if dispatch[r_m].is_mixed:            # no slopes here
+                            poly = node_models[r_m].poly_idx
+                            Z[r_m][:, poly] += delta[poly][None, :]
+                        elif dispatch[r_m].is_polytomous:
                             a_m = _a_cur(r_m) if dispatch[r_m].has_discrimination else None
                             Z[r_m] += (delta if a_m is None else np.asarray(a_m) * delta)[None, :]
 
@@ -5207,7 +5236,7 @@ def run_chain(
                         #     zeta_p + c - m_p = x_p'beta + e
                         prec_s, lin_s = _shift_terms(d_)
                         K_x = Xd.shape[1]
-                        drawn = _asis_draw((zeta - m_p)[:, None],
+                        drawn = _asis_draw(zeta - m_p, 1,
                                            np.column_stack([-np.ones(P), Xd]),
                                            np.full(P, _Lam[d_, d_]),
                                            np.r_[1.0 / prec_s, np.full(K_x, tau2_x)],
@@ -5216,7 +5245,7 @@ def run_chain(
                         zeta = zeta + float(drawn[0])
                         bet_new = drawn[1:]
                     else:
-                        bet_new = _asis_draw((zeta - m_p)[:, None], Xd,
+                        bet_new = _asis_draw(zeta - m_p, 1, Xd,
                                              np.full(P, _Lam[d_, d_]), tau2_x, mu_x)
                     params["beta"][g] = bet_new
                     params["theta"][d_] = zeta - Xd @ bet_new

@@ -823,7 +823,6 @@ and returns the model with its program.
 | Probit and logit nodes cannot share a latent dimension | #33 |
 | Shared locations and discriminations are not checked for the same link or the same model family | #16, #15 |
 | With three or more correlated discrimination groups, the update of their covariance matrix is approximate (the package warns) | #23 |
-| At a mixed node, item coefficients mix more slowly than at other nodes | #30 |
 | A custom node must depend on trait and location only through their difference | #29 |
 | Thresholds and steps can be shared across nodes but not correlated | |
 | LOO, WAIC and DIC integrate at most three correlated dimensions, and stop with an error beyond | |

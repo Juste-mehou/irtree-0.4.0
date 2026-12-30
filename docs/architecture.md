@@ -362,6 +362,8 @@ Four moves leave the target invariant and only speed up mixing
 -   **Interweaving (ASIS)** for κ with b and β with θ: an exact draw in the
     centred parameterization interleaved with the non-centred one (Yu &
     Meng, 2011). It removes the slow crawl of κ along the ridge b − Qκ = const.
+    At a mixed node the binary and the polytomous items enter one regression,
+    each kind with its own location mean and variance.
 
 ## 3.10 Fast diagnostics and report
 
@@ -660,7 +662,7 @@ irtree/                              # repository root
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
 │   ├── conftest.py
-│   └── test_*.py                    # 52 files, one per module or capability
+│   └── test_*.py                    # 53 files, one per module or capability
 ├── notebooks/
 │   └── tests/                       # the inspectable test notebooks (00–50)
 └── replication/                     # the runs behind Sections 6 and 7 of the paper
