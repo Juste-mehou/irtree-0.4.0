@@ -104,6 +104,7 @@ laid out in the following canonical order, built by _build_chain_layout():
     b.mean_{group_label}        one scalar per b-group with an estimated mean
                                 (b.mean.binary_ and b.mean.poly_ at a mixed node)
     b.variance_{group_label}    one scalar per b-group with InvGammaPrior variance
+    b.variance.binary_{..}, b.variance.poly_{..}   the two variances of a mixed node
     a.variance_{group_label}    one scalar per a-group with an estimated variance
     rho_{d1}_{d2}               for d1<d2 (1-based) in the same theta_corr block,
                                 if theta.correlation is LKJ/bounded
@@ -200,6 +201,7 @@ from irtree.priors import (
     Priors,
     PriorSpec,
     TruncNormalPrior,
+    _location_slots,
 )
 from irtree.priors import _make_defaults as _make_default_priors
 from irtree.progress import ProgressReporter, mean_acceptance
@@ -354,26 +356,30 @@ def covariate_column_names(cov_index, data):
     }
 
 
-def _b_mean_slots(node_model) -> tuple[str, ...]:
-    """Prior keys whose mean applies to a node's locations.
-
-    One mean per location group ("b", or "b.poly" for the thresholds of a
-    polytomous node); a mixed node has separate means for its binary items
-    and its thresholds.
-    """
-    if getattr(node_model, "is_mixed", False):
-        return ("b.binary", "b.poly")
-    return ("b.poly",) if node_model.n_outcomes > 2 else ("b",)
-
-
 def _b_mean_hyper(priors, node_models, rep: int) -> dict[str, tuple[float, float] | None]:
     """{slot: (m0, v0)} of the hyperprior on each location mean; None if fixed."""
     out = {}
-    for which in _b_mean_slots(node_models[rep]):
+    for which in _location_slots(node_models[rep]):
         hp = getattr(priors.resolve(which, rep), "mean", 0.0)
         out[which] = ((float(hp.mean), float(hp.variance))
                       if isinstance(hp, PriorSpec) else None)
     return out
+
+
+def _b_var_hyper(priors, node_models, rep: int) -> dict[str, InvGammaPrior | None]:
+    """{slot: prior} of each estimated location variance; None if it is fixed."""
+    out = {}
+    for which in _location_slots(node_models[rep]):
+        var = getattr(priors.resolve(which, rep), "variance", None)
+        out[which] = var if isinstance(var, PriorSpec) else None
+    return out
+
+
+def _b_var_names(priors, node_models, rep: int, label: str) -> list[str]:
+    """Chain columns of the estimated location variances of one b-group."""
+    hyper = _b_var_hyper(priors, node_models, rep)
+    return [f"b.variance{which[1:] if len(hyper) > 1 else ''}_{label}"
+            for which, hp in hyper.items() if hp is not None]
 
 
 def _b_mean_names(priors, node_models, rep: int, label: str) -> list[str]:
@@ -411,9 +417,7 @@ def hyperparameter_column_names(spec, node_models, priors, constraints=None) -> 
     for g, rep in enumerate(con.b_representative_nodes(R)):
         out += _b_mean_names(eff, node_models, rep, _node_label(b_groups[g]))
     for g, rep in enumerate(con.b_representative_nodes(R)):
-        pr = eff.resolve("b", rep)
-        if isinstance(pr, NormalPrior) and isinstance(pr.variance, InvGammaPrior):
-            out.append(f"b.variance_{_node_label(b_groups[g])}")
+        out += _b_var_names(eff, node_models, rep, _node_label(b_groups[g]))
 
     a_groups = con.a_groups_for(R)
     for g, rep in enumerate(con.a_representative_nodes(R)):
@@ -451,6 +455,47 @@ def hyperparameter_column_names(spec, node_models, priors, constraints=None) -> 
     return out
 
 
+def _share_group_priors(priors: Priors, con, R: int) -> Priors:
+    """Give each shared parameter the one prior the user set for it.
+
+    A parameter shared by several nodes (theta and beta on a latent dimension;
+    b, a, c, kappa and gamma in a sharing group) has a single prior.  A
+    node-level prior on any member is copied to all of them, so every lookup
+    returns it whichever member it asks for.  Different node-level priors on
+    two members contradict each other and are refused.
+    """
+    spec = getattr(priors, "_spec", None)
+    dims = getattr(spec, "dim_to_nodes", None) or [[r] for r in range(R)]
+    b_groups = con.b_groups_for(R)
+    auto = getattr(priors, "_auto_node_level", set())
+    copied: dict[tuple[str, int], PriorSpec] = {}
+    for key, groups in (("theta", dims), ("beta", dims), ("b", b_groups), ("b.binary", b_groups),
+                        ("b.poly", b_groups), ("kappa", b_groups), ("a", con.a_groups_for(R)),
+                        ("c", con.c_groups_for(R)), ("gamma", con.gamma_groups_for(R))):
+        for grp in groups:
+            given = {r: priors.node_level[(key, r)] for r in sorted(grp)
+                     if (key, r) in priors.node_level and (key, r) not in auto}
+            if len(grp) < 2 or not given:
+                continue
+            first, *rest = given
+            for r in rest:
+                if given[r] != given[first]:
+                    raise ValueError(
+                        f"Nodes {', '.join(str(n + 1) for n in sorted(grp))} share one '{key}' "
+                        f"parameter, but node {first + 1} and node {r + 1} have different priors for "
+                        f"it ({given[first]!r} and {given[r]!r}). Set the prior on one of them, or "
+                        f"the same prior on both.")
+            copied.update({(key, r): given[first] for r in grp})
+    if all(priors.node_level.get(k) == v for k, v in copied.items()):
+        return priors
+    priors = copy.deepcopy(priors)
+    for k, v in copied.items():
+        priors.node_level[k] = v
+        priors._user_set.add(k)
+        priors._auto_node_level.discard(k)
+    return priors
+
+
 def _effective_priors(priors: Priors, constraints, R: int) -> Priors:
     """The priors the sampler actually runs with.
 
@@ -460,11 +505,15 @@ def _effective_priors(priors: Priors, constraints, R: int) -> Priors:
     with no chain column and no warning).  Under an LKJ (or fixed)
     a.correlation, each correlated a-group whose prior is the package default
     gets an estimated variance (Half-Normal(0, 0.5) on its sd); see run_chain.
+    A prior the user set is kept, also when it equals the default.
+    A node-level prior on one node of a shared parameter is given to every
+    node of it (see _share_group_priors).
     Returns ``priors`` itself when nothing changes, otherwise an adjusted deep
     copy.  Shared with fit.to_logit(), which rebuilds the chain layout and
     must see the same columns.
     """
     _con0 = constraints if constraints is not None else NO_CONSTRAINTS
+    priors = _share_group_priors(priors, _con0, R)
     _a_corr_groups0 = _con0.a_corr_groups_for(R)
     user_corr = getattr(priors, "_user_corr", set())
     for key, groups in (("b.correlation", _con0.b_corr_groups_for(R)),
@@ -477,7 +526,8 @@ def _effective_priors(priors: Priors, constraints, R: int) -> Priors:
         _a_default = _make_default_priors()["a"]
         _a_groups0 = _con0.a_groups_for(R)
         _auto = [r_ for cg in _a_corr_groups0 for g_ in cg for r_ in _a_groups0[g_]
-                 if priors.resolve("a", r_) == _a_default]
+                 if priors.resolve("a", r_) == _a_default
+                 and not {("a", r_), ("a", None)} & getattr(priors, "_user_set", set())]
         if _auto:
             priors = copy.deepcopy(priors)
             for r_ in _auto:
@@ -733,14 +783,13 @@ def _build_chain_layout(
         if len(names) > start:
             offsets[f"b_mean_{g}"] = (start, len(names))
 
-    # --- b.variance: one column per b-sharing group with an estimated variance ---
-    # Nodes in the same b-group share one b array → they share one b.variance.
+    # --- b.variance: estimated location variances, per b-sharing group (two at a mixed node) ---
+    # Nodes in the same b-group share one b array → they share its variance.
     for g, rep_r in enumerate(b_reps):
-        b_prior_r = priors.resolve("b", rep_r)
-        if isinstance(b_prior_r, NormalPrior) and isinstance(b_prior_r.variance, InvGammaPrior):
-            start = len(names)
-            names.append(f"b.variance_{_node_label(b_groups[g])}")
-            offsets[f"b_var_{g}"] = (start, start + 1)
+        start = len(names)
+        names += _b_var_names(priors, node_models, rep_r, _node_label(b_groups[g]))
+        if len(names) > start:
+            offsets[f"b_var_{g}"] = (start, len(names))
 
     # --- a.variance: one column per a-group whose discrimination variance is
     # estimated (by MH): correlated groups by default, others when forced ---
@@ -977,7 +1026,7 @@ def _start_corr(spec, G: int) -> np.ndarray:
     return C
 
 
-def _refuse_bounds_on_correlated_slopes(priors, constraints, R: int) -> None:
+def _refuse_unusable_correlated_slope_priors(priors, constraints, R: int) -> None:
     """Correlated discriminations are a joint normal truncated at 0 only."""
     if constraints is None:
         return
@@ -985,6 +1034,12 @@ def _refuse_bounds_on_correlated_slopes(priors, constraints, R: int) -> None:
     for cg in constraints.a_corr_groups_for(R):
         for r in (r_ for g in cg for r_ in a_groups[g]):
             pr = priors.resolve("a", r)
+            if not isinstance(pr, (NormalPrior, TruncNormalPrior)):
+                raise NotImplementedError(
+                    f"The prior on 'a' at node {r + 1} is a {type(pr).__name__}, but discriminations "
+                    f"in an a_corr group have a joint normal prior truncated to a > 0, so it would "
+                    f"not be used. Use TruncNormalPrior(mean, variance, lower=0), or remove the node "
+                    f"from a_corr.")
             if getattr(pr, "lower", None) not in (None, 0) or getattr(pr, "upper", None) is not None:
                 raise NotImplementedError(
                     f"The prior on 'a' at node {r + 1} has bounds ({pr!r}), but discriminations in "
@@ -1020,7 +1075,9 @@ def _init_params(
                                               variance prior (MH on log sd)
         'b.mean'       : list[dict]           length = n_b_groups;
                          {"b" | "b.binary" | "b.poly": current location mean}
-        'b.variance'   : list[float]          length = n_b_groups
+        'b.variance'   : list[dict]           length = n_b_groups; {slot: value},
+                                              slot "b" or "b.poly", both
+                                              "b.binary" and "b.poly" if mixed
                          Free InvGammaPrior entries start at 1.0; fixed entries
                          hold the constant from the prior specification.
         'a.variance'   : list[float]          length = n_a_groups; 1.0 when
@@ -1209,17 +1266,13 @@ def _init_params(
                 cur[which] = hp[0]
         b_mean.append(cur)
 
-    # --- b.variance: one estimated variance per b-sharing group ---
-    # Nodes in the same group share one b array → one shared variance.
-    # Free (InvGammaPrior) entries start at 1.0; fixed entries hold the constant.
-    b_variance = []
-    for rep_r in b_reps_init:
-        b_prior_r = priors.resolve("b", rep_r)
-        if isinstance(b_prior_r, NormalPrior):
-            var = b_prior_r.variance
-            b_variance.append(1.0 if isinstance(var, InvGammaPrior) else float(var))
-        else:
-            b_variance.append(1.0)
+    # --- b.variance: {slot: value} per b-sharing group ---
+    # Nodes in the same group share one b array → they share its variance.
+    # Estimated entries start at 1.0; fixed entries hold the constant.
+    b_variance = [
+        {which: 1.0 if hp is not None else float(priors.resolve(which, rep_r).variance)
+         for which, hp in _b_var_hyper(priors, node_models, rep_r).items()}
+        for rep_r in b_reps_init]
 
     # --- a.variance: hierarchical discrimination variance (MH-updated) ---
     # Estimated for correlated groups under the default prior (see
@@ -2226,7 +2279,7 @@ def run_chain(
     # at 0, so small slope variances are not pushed up).  Applied to a copy
     # of the priors; a user-set fixed or hierarchical variance is respected.
     priors = _effective_priors(priors, constraints, R)
-    _refuse_bounds_on_correlated_slopes(priors, constraints, R)
+    _refuse_unusable_correlated_slope_priors(priors, constraints, R)
 
     param_names, offsets = _build_chain_layout(
         data, node_models, priors, spec=spec, constraints=constraints,
@@ -2476,18 +2529,7 @@ def run_chain(
             return hp.alpha, hp.beta, "invgamma"
         if isinstance(var, HalfNormalPrior):
             return var.scale, None, "halfnormal"
-        if isinstance(var, (int, float)):
-            return float(var), None, "fixed"
-        return 1.0, None, "fixed"
-
-    def _resolve_b_prior(r: int):
-        b_prior = priors.resolve("b", r)
-        var = getattr(b_prior, "variance", None)
-        if isinstance(var, InvGammaPrior):
-            return None, None   # b.variance[g] is free; updated in post-node loop
-        if isinstance(var, (int, float)):
-            return float(var), None
-        return 1.0, None
+        return float(var), None, "fixed"
 
     def _resolve_a_prior_fn(r: int):
         # _a_prior_now carries the group's current variance when it is
@@ -2536,22 +2578,9 @@ def run_chain(
             if "log_sigma" in params and params["log_sigma"] is not None:
                 params["log_sigma"][d] = 0.5 * math.log(float(al))
 
-    # Per-b-group: is b.variance estimated (InvGammaPrior)? Use representative node's prior.
-    b_tau2_is_free    = []   # list[bool], one per b-group
-    tau2_alpha_priors = []   # list[float]
-    tau2_beta_priors  = []   # list[float]
-    for rep_r in b_reps:
-        b_prior_r = priors.resolve("b", rep_r)
-        var_r = getattr(b_prior_r, "variance", None)
-        if isinstance(var_r, InvGammaPrior):
-            b_tau2_is_free.append(True)
-            tau2_alpha_priors.append(var_r.alpha)
-            tau2_beta_priors.append(var_r.beta)
-        else:
-            b_tau2_is_free.append(False)
-            tau2_alpha_priors.append(1.0)
-            tau2_beta_priors.append(1.0)
-    any_b_tau2_free = any(b_tau2_is_free)
+    # Per b-group and slot: the prior of an estimated location variance, else None.
+    _b_vhyper = [_b_var_hyper(priors, node_models, rep_r) for rep_r in b_reps]
+    b_tau2_is_free = [any(h is not None for h in hy.values()) for hy in _b_vhyper]
 
     # --- b.corr / a.corr setup ---
     b_corr_spec       = priors.type_level.get("b.correlation", FixedCorrelation(rho=0.0))
@@ -3048,8 +3077,9 @@ def run_chain(
             a_r      = params["a"][g_a]
             c_r      = params["c"][g_c]
 
-            # Resolve b.variance for this node from the per-b-group params list
-            tau2_r = params["b.variance"][b_node_to_g[r]]
+            # Current location variance of a binary node (None at the others,
+            # which read their own slots)
+            tau2_r = params["b.variance"][g_b].get("b")
 
             # ----------------------------------------------------------
             # Covariate offset for this node
@@ -3204,12 +3234,7 @@ def run_chain(
 
                     _off_bin = _offset[:, nm_r.bin_idx] if _offset is not None else None
                     _Z_bin_resid = Z_bin if _off_bin is None else Z_bin - _off_bin
-                    _bbin_spec  = priors.resolve("b.binary", r)
-                    # Resolve BEFORE casting: a hierarchical variance is a
-                    # PriorSpec, not a number.
-                    _bbin_raw   = getattr(_bbin_spec, "variance", tau2_r)
-                    _bbin_tau2  = (float(tau2_r) if isinstance(_bbin_raw, PriorSpec)
-                                   else float(_bbin_raw))
+                    _bbin_tau2 = params["b.variance"][g_b]["b.binary"]
                     params["b"][g_b].b_binary = _gibbs.gibbs_b(
                         _Z_bin_resid, theta_r, _bbin_tau2,
                         T_bin, bin_row_idx[r], bin_col_idx[r], rng,
@@ -3219,10 +3244,7 @@ def run_chain(
                     # --- Polytomous subgroup: Cowles step, Z, then exact Gibbs ---
                     Y_star_poly = data.Y_star[r][:, nm_r.poly_idx]
                     T_poly      = data.T[r][:, nm_r.poly_idx]
-                    _bpm_spec = priors.resolve("b.poly", r)
-                    _bpm_raw  = getattr(_bpm_spec, "variance", 4.0)
-                    _bpm_tau2 = (float(params["b.variance"][g_b])
-                                 if isinstance(_bpm_raw, PriorSpec) else float(_bpm_raw))
+                    _bpm_tau2 = params["b.variance"][g_b]["b.poly"]
                     _bpm_mu0  = params["b.mean"][g_b]["b.poly"]
                     _bin_now  = params["b"][g_b].b_binary
 
@@ -3252,18 +3274,8 @@ def run_chain(
                     # Write polytomous Z draws back into the full Z[r] matrix
                     Z[r][:, nm_r.poly_idx] = Z_poly
 
-                    _bp_spec  = priors.resolve("b.poly", r)
-                    _bp_mu0   = params["b.mean"][g_b]["b.poly"]
-                    # Resolve BEFORE casting: when the threshold prior declares a
-                    # hierarchical variance (e.g. InvGammaPrior), 'variance' is a
-                    # PriorSpec, not a number, and float() would raise.
-                    _bp_var_raw = getattr(_bp_spec, "variance", 4.0)
-                    if isinstance(_bp_var_raw, PriorSpec):
-                        # Current hierarchical variance of this node's b-GROUP
-                        # (indexed by group, not by node).
-                        _bp_tau2 = float(params["b.variance"][g_b])
-                    else:
-                        _bp_tau2 = float(_bp_var_raw)
+                    _bp_mu0  = params["b.mean"][g_b]["b.poly"]
+                    _bp_tau2 = params["b.variance"][g_b]["b.poly"]
                     params["b"][g_b].b_poly = _gibbs.gibbs_thresholds_grm(
                         Z_poly, Y_star_poly, T_poly,
                         poly_row_idx[r], poly_col_idx[r],
@@ -3280,14 +3292,8 @@ def run_chain(
                 # Homogeneous polytomous GRM
                 # --------------------------------------------------
                 elif d_info.is_polytomous:
-                    _bp_spec  = priors.resolve("b.poly", r)
-                    _bp_mu0   = params["b.mean"][g_b]["b.poly"]
-                    # Resolve BEFORE casting: a hierarchical threshold variance
-                    # is a PriorSpec; use the b-GROUP's current value.
-                    _bp_var_raw = getattr(_bp_spec, "variance", 4.0)
-                    _bp_tau2 = (float(params["b.variance"][g_b])
-                                if isinstance(_bp_var_raw, PriorSpec)
-                                else float(_bp_var_raw))
+                    _bp_mu0  = params["b.mean"][g_b]["b.poly"]
+                    _bp_tau2 = params["b.variance"][g_b]["b.poly"]
                     _own_tau = g_b not in _tau_pooled_set
                     # With discriminations the cut points are a_i tau_ik, so
                     # given Z, a_i and tau_i pin each other.  Both move with Z
@@ -3668,7 +3674,7 @@ def run_chain(
             member_nodes = _b_groups_all[g]
             if isinstance(params["b"][g], NodeBParams) or np.ndim(params["b"][g]) != 1:
                 continue          # shared thresholds: pooled threshold block below
-            tau2_g = params["b.variance"][g]
+            tau2_g = params["b.variance"][g]["b"]
             # Pooled over every augmented member, on the cells where Z was
             # drawn (U = 0 at 3PL nodes; guess cells carry no Z) and with the
             # a-scaled offset.
@@ -3712,10 +3718,8 @@ def run_chain(
                     offset=_node_offset(r, params, cov_index, data)))
 
         def _b_prior(g, which):
-            pr = priors.resolve(which, _b_groups_all[g][0])
-            v = getattr(pr, "variance", 1.0)
-            v = float(params["b.variance"][g]) if isinstance(v, PriorSpec) else float(v)
-            return params["b.mean"][g][which], v
+            """Current prior mean and variance of one slot of a b-group."""
+            return params["b.mean"][g][which], params["b.variance"][g][which]
 
         def _step(key):
             return adapt_states[key].step_size if key in adapt_states else 1.0
@@ -4222,26 +4226,18 @@ def run_chain(
                 params["b.mean"][g][which] = float(rng.normal(
                     (vals.sum() / v_ + hp[0] / hp[1]) / prec_m, 1.0 / np.sqrt(prec_m)))
 
-        # --- b.variance update: one InvGamma draw per free b-group ---
-        if any_b_tau2_free:
-            for g in range(len(b_groups)):
-                if not b_tau2_is_free[g] or g in bvar_dr_set:
+        # --- b.variance update: one InvGamma draw per estimated variance ---
+        # Each slot from its own values, centred at its own mean: the binary
+        # items and the thresholds of a mixed node have separate variances.
+        for g in range(len(b_groups)):
+            if g in bvar_dr_set:
+                continue
+            for which, hp in _b_vhyper[g].items():
+                if hp is None:
                     continue
-                b_g = params["b"][g]
-                # For mixed nodes, stack binary and polytomous thresholds
-                # into one flat vector, each centred at its own mean.
-                if isinstance(b_g, NodeBParams):
-                    b_g_vals = np.concatenate([
-                        b_g.b_binary - params["b.mean"][g]["b.binary"],
-                        b_g.b_poly.ravel() - params["b.mean"][g]["b.poly"],
-                    ])
-                else:
-                    which_g = "b.poly" if np.ndim(b_g) == 2 else "b"
-                    b_g_vals = (b_g.ravel()
-                                - params["b.mean"][g][which_g])
-                params["b.variance"][g] = _gibbs.gibbs_b_variance(
-                    b_g_vals, tau2_alpha_priors[g], tau2_beta_priors[g], rng,
-                )
+                params["b.variance"][g][which] = _gibbs.gibbs_b_variance(
+                    _b_slot(params["b"][g], which).ravel() - params["b.mean"][g][which],
+                    hp.alpha, hp.beta, rng)
 
         # Correlated b-groups: b_i - mu ~ N(0, D R_b D) across the groups of
         # the correlation group, so each estimated variance is updated by MH
@@ -4254,15 +4250,15 @@ def run_chain(
                 B_c = (np.column_stack([np.asarray(params["b"][g_], dtype=np.float64)
                                         for g_ in cg]) - mu_v[None, :])
                 R_bc = np.atleast_2d(np.asarray(params["b.corr_matrix"][cg_idx], dtype=np.float64))
-                vv_b = np.array([float(params["b.variance"][g_]) for g_ in cg])
+                vv_b = np.array([float(params["b.variance"][g_]["b"]) for g_ in cg])
                 for k_, g_ in enumerate(cg):
                     if g_ not in bvar_dr_set:
                         continue
                     key_b = f"b.variance_mh_{g_}"
                     st_b = adapt_states[key_b].step_size if key_b in adapt_states else 0.3
-                    vprior_b = getattr(priors.resolve("b", b_reps[g_]), "variance", None)
+                    vprior_b = _b_vhyper[g_]["b"]
                     vv_b, acc_b = _mh_dr_variance(B_c, R_bc, vv_b, k_, vprior_b, st_b, rng)
-                    params["b.variance"][g_] = float(vv_b[k_])
+                    params["b.variance"][g_]["b"] = float(vv_b[k_])
                     _tally(key_b, acc_b)
 
         # === b.corr joint draws (post-node-loop, after b.variance) =========
@@ -4277,7 +4273,7 @@ def run_chain(
                     Sigma_b = params["b.corr_matrix"][cg_idx]
                 else:
                     # DRD: diagonal of sqrt(tau2) values, scaled by stored corr matrix
-                    tau2_vec = np.array([params["b.variance"][g] for g in cg],
+                    tau2_vec = np.array([params["b.variance"][g]["b"] for g in cg],
                                         dtype=np.float64)
                     D_b  = np.diag(np.sqrt(tau2_vec))
                     Sigma_b = D_b @ params["b.corr_matrix"][cg_idx] @ D_b
@@ -4350,7 +4346,7 @@ def run_chain(
                     # MH on scalar rho (G=2) or vine (G>2), on the centred b
                     b_matrix = (np.column_stack([params["b"][cg[k]] for k in range(G_cg)])
                                 - mu_cg[None, :])
-                    tau2_vec = np.array([params["b.variance"][g] for g in cg])
+                    tau2_vec = np.array([params["b.variance"][g]["b"] for g in cg])
                     if G_cg == 2:
                         rho_curr = params["b.corr_matrix"][cg_idx][0, 1]
                         _b_lkj_prior = _b_rho_lp
@@ -4389,7 +4385,7 @@ def run_chain(
                     if b_corr_is_iw:
                         Sigma_b = params["b.corr_matrix"][cg_idx]
                     else:
-                        sd_b = np.sqrt([params["b.variance"][g] for g in cg])
+                        sd_b = np.sqrt([params["b.variance"][g]["b"] for g in cg])
                         Sigma_b = params["b.corr_matrix"][cg_idx] * np.outer(sd_b, sd_b)
                     Lam_b = np.linalg.inv(Sigma_b)
                     b_sum = np.array([np.sum(params["b"][g]) for g in cg])
@@ -5015,12 +5011,12 @@ def run_chain(
                     row[s:e] = [params["b.mean"][g][w] for w, hp in _b_hyper[g].items()
                                 if hp is not None]
 
-            # b.variance: one value per b-group
+            # b.variance: the estimated location variances of each b-group
             for g in range(len(b_groups)):
-                key = f"b_var_{g}"
-                if key in offsets:
-                    s, e = offsets[key]
-                    row[s] = params["b.variance"][g]       # indexed by group
+                if f"b_var_{g}" in offsets:
+                    s, e = offsets[f"b_var_{g}"]
+                    row[s:e] = [params["b.variance"][g][w] for w, hp in _b_vhyper[g].items()
+                                if hp is not None]
 
             # a.variance: one value per a-group whose variance is estimated
             for g in range(len(a_groups)):

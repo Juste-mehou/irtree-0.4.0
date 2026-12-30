@@ -92,9 +92,27 @@ def test_bounds_and_fixed_values_are_respected():
         s, _ = _starts(BINARY, nodes, seed=seed, **kw)
         assert all(np.all((a > 0.9) & (a < 1.1)) for a in s["a"])
         assert 0.6 < s["corr_matrix"][0, 1] < 0.9
-        assert s["b.mean"][0]["b"] == 0.0 and s["b.variance"] == [4.0, 4.0]
+        assert s["b.mean"][0]["b"] == 0.0 and s["b.variance"] == [{"b": 4.0}, {"b": 4.0}]
     s, _ = _starts(BINARY, nodes, seed=1, theta__correlation=irtree.FixedCorrelation(rho=0.3))
     assert s["corr_matrix"][0, 1] == pytest.approx(0.3)
+
+
+@pytest.mark.parametrize("cls", [irtree.GRMNode, irtree.GPCMNode])
+def test_each_estimated_location_variance_of_a_mixed_node_is_moved(cls):
+    spec = irtree.IRTreeSpec(mapping=np.array([[0.0], [1.0], [2.0]]))
+    nodes = [cls(pseudo_item_outcomes=[2] * 6 + [3] * 6)]
+    s, data = _starts(spec, nodes, seed=1)
+    v = s["b.variance"][0]
+    assert set(v) == {"b.binary", "b.poly"} and 1.0 not in v.values()
+    assert v["b.binary"] != v["b.poly"]                         # one draw each
+    s, _ = _starts(spec, nodes, seed=1, b__binary=irtree.NormalPrior(0.0, 4.0))
+    assert s["b.variance"][0]["b.binary"] == 4.0 and s["b.variance"][0]["b.poly"] != 1.0
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        res = irtree.run_chain(data, nodes, irtree.build_default_priors(spec, nodes), spec=spec,
+                               n_iter=30, n_warmup=10, warmup_mode="fixed", seed=1,
+                               spread_starts=True, progress=False)
+    assert np.isfinite(res.chain).all()
 
 
 def test_common_discrimination_stays_common_and_asymptotes_are_probabilities():

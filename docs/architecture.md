@@ -650,7 +650,7 @@ irtree/                              # repository root
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
 │   ├── conftest.py
-│   └── test_*.py                    # 45 files, one per module or capability
+│   └── test_*.py                    # 47 files, one per module or capability
 ├── notebooks/
 │   └── tests/                       # the inspectable test notebooks (00–50)
 └── replication/                     # the runs behind Sections 6 and 7 of the paper
@@ -1029,7 +1029,7 @@ InverseWishartPrior(scale=None, df=None); InverseWishartPrior.vague(G)
 | b | Normal(μ_g, τ²_g), μ_g ~ Normal(0, 5), τ²_g ~ InvGamma(1, 1) per b-group | Gibbs |
 | a | TruncNormal(1, 0.5) on (0, ∞) | Gibbs |
 | c | Beta(5, 17) | Gibbs (probit), MH (logit) |
-| GRM thresholds (`b.poly`) | Normal(μ_g, τ²_g), both estimated as for b; a mixed node has separate means for its binary items and its thresholds | Gibbs + Cowles step |
+| GRM thresholds (`b.poly`) | Normal(μ_g, τ²_g), both estimated as for b; a mixed node has a separate mean and variance for its binary items and for its thresholds | Gibbs + Cowles step |
 | β, κ, γ | Normal(0, τ²_g), τ²_g ~ InvGamma(1, 1) per group | Gibbs (MH with a logit member) |
 | X/Q/W missing | Normal(0, 1) per feature | Gibbs (MH where a logit node uses it) |
 | θ correlation | `LKJPrior(eta=1)` over all D dimensions (D ≥ 2) | MH (Fisher-z, vine for D > 2) |
@@ -1043,6 +1043,15 @@ InverseWishartPrior(scale=None, df=None); InverseWishartPrior.vague(G)
 -   Correlation priors are checked against the group size (bounded scalar
     priors, Normal or Beta on (−1, 1), only for two members; Inverse-Wishart
     df ≥ G + 1). Bounded scalar priors work for θ, b- and a-correlation.
+-   `node=` must name a node that has the parameter, and is refused for the
+    missing-covariate priors, which are global.
+-   Numbers are stored as plain Python numbers (NumPy scalars are converted);
+    anything that is neither a number nor a prior is refused.
+
+When the tree and constraints are known (`IRTree.validate`, start of a fit),
+`_share_group_priors` gives a shared parameter the prior set on any one of its
+nodes and refuses different priors on two of them, and correlated slopes with a
+prior other than a normal truncated at 0 are refused.
 
 -   **Every accepted prior is honoured** (`_check_sampler_support`): location
     priors (θ, b, `b.binary`, `b.poly`, β, κ, γ) are unbounded Normals, θ's
@@ -1208,7 +1217,7 @@ logit c, log σ, Fisher-z), and every helper's docstring states it.
 | `sigma2`, `log_sigma` | d | trait variance (and its log under HalfNormal) |
 | `corr_matrix` | — | θ correlation matrix, or the full Σ under Inverse-Wishart |
 | `b` | b-group g | [I], [I, M−1] or `NodeBParams` |
-| `b.variance` | g | estimated variance per b-group |
+| `b.variance` | g | {slot: variance} per b-group (slot `"b"` or `"b.poly"`; `"b.binary"` and `"b.poly"` at a mixed node) |
 | `a`, `a.variance`, `a.variance.estimated` | a-group | slopes; group variance and whether it is estimated |
 | `c` | c-group | guessing |
 | `b.corr_matrix`, `a.corr_matrix` | correlation group | Σ (Inverse-Wishart) or R (LKJ/fixed) |
@@ -1229,7 +1238,8 @@ a_{group}_{i}            groups with free slopes
 c_{group}_{i}            3PL groups
 sigma2_{dim}
 b.mean_{group}           b-groups with an estimated mean (b.mean.binary_, b.mean.poly_ at a mixed node)
-b.variance_{group}       b-groups with an estimated variance
+b.variance_{group}       b-groups with an estimated variance (b.variance.binary_{group},
+                         b.variance.poly_{group} at a mixed node)
 a.variance_{group}       a-groups with an estimated variance
 rho_{d1}_{d2}            within each θ correlation block (LKJ / bounded prior); or
 Sigma_theta_{d1}_{d2}    each block's lower triangle (Inverse-Wishart)
@@ -1650,7 +1660,7 @@ params = {
     "theta":      [theta_dim1, theta_dim2],          # [P] each; length = n_latent_dims
     "sigma2":     [1.0, 1.0],                        # one per dimension
     "b":          [b_group_node1, b_group_nodes23],  # one per b-group
-    "b.variance": [1.0, 1.0],                        # one per b-group
+    "b.variance": [{"b": 1.0}, {"b": 1.0}],          # {slot: value} per b-group
     ...
 }
 # A mixed-format node's b-group holds a NodeBParams instead of an array.
@@ -1663,7 +1673,8 @@ params = {
     `params["b"]` has `n_b_groups` ≤ R entries; `b_node_to_g[r]` maps nodes
     to groups. Unshared, every node is its own group.
 -   **One variance per b-group**: nodes in a group share the array and its
-    variance (`b.variance_1&3`).
+    variance (`b.variance_1&3`). The binary items and the thresholds of a
+    mixed node have separate variances, as they have separate means.
 -   **Coefficients per group**: `params["beta"][g]` for the g-th dimension
     carrying person covariates, likewise κ per b-group and γ per
     `gamma_shared` group.

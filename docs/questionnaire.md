@@ -502,9 +502,9 @@ else, so a form answer can never run a different model than it says.
 
   | Parameter | Allowed priors | Update |
   |---|---|---|
-  | b, thresholds/steps, β, κ, γ | `NormalPrior(mean, variance)` without bounds; for b and the thresholds the mean is estimated with a `NormalPrior(mean, variance)` hyperprior (default N(0, 5)) or fixed at any value (`Q3.2.mean_mode`), for β, κ, γ it is any value; variance a number or `InvGammaPrior(α, β)` | Gibbs; an estimated b variance is an exact InvGamma draw, or MH when its b-group is in a correlation block (Q3.3) |
+  | b, thresholds/steps, β, κ, γ | `NormalPrior(mean, variance)` without bounds; for b and the thresholds the mean is estimated with a `NormalPrior(mean, variance)` hyperprior (default N(0, 5)) or fixed at any value (`Q3.2.mean_mode`), for β, κ, γ it is any value; variance a number or `InvGammaPrior(α, β)` | Gibbs; an estimated b variance is an exact InvGamma draw (separate for the binary items and the thresholds of a mixed node), or MH when its b-group is in a correlation block (Q3.3) |
   | θ variance | a number (fixed), `InvGammaPrior(α, β)` or `HalfNormalPrior(scale)` on the SD; θ's mean stays 0 | InvGamma: exact draw when the trait is uncorrelated, MH on log σ² with the full multivariate density when it is in a correlation block (the default with two or more traits, since #20). HalfNormal: MH |
-  | a | `TruncNormalPrior(mean, variance, lower=0)` (Gibbs) · `LogNormalPrior(mean, variance)` without bounds (MH); at a polytomous GRM with slopes, a is moved by MH under either prior | — |
+  | a | `TruncNormalPrior(mean, variance, lower=0)` (Gibbs) · `LogNormalPrior(mean, variance)` without bounds (MH; not for slopes in a correlation block); at a polytomous GRM with slopes, a is moved by MH under either prior | — |
   | a variance | `InvGammaPrior` or `HalfNormalPrior` in the slope prior's variance slot, with `force=True` (not with one slope per node) | MH |
   | c | `BetaPrior(α, β)` | Gibbs (probit), MH (logit) |
   | missing X/Q/W | `NormalPrior(mean, variance)` with a fixed variance | Gibbs, or MH where a logit node uses it |

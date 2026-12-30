@@ -23,6 +23,33 @@ All notable changes to `irtree` are documented here. The format follows
   such as an odds ratio of 0 for a rarely affirmed item, had a PPP-value of 1
   whatever the model, and was listed as standing out.
 
+### Changed (mixed nodes: separate location variances)
+- The binary items and the thresholds of a mixed node now have separate
+  variances, as they already had separate means. The chain has
+  `b.variance.binary_{node}` and `b.variance.poly_{node}` instead of one
+  `b.variance_{node}`. Before, one variance was drawn from both parts together,
+  also when one of them had a fixed variance of its own. Estimates of mixed nodes
+  change, also under the default priors.
+- In `final_params`, `"b.variance"` holds `{slot: value}` per location group, like
+  `"b.mean"`.
+
+### Fixed (priors that were accepted, then not used as set)
+- An estimated variance set on `"b.poly"` or `"b.binary"` is now used. The sampler
+  read the variance prior of `"b"` only. `priors.summary()` shows the prior in force
+  at graded response and partial credit nodes.
+- A prior set on any node of a shared parameter (`node=`) now applies to that
+  parameter. Only the first node of the group was read. Different priors on two
+  nodes of a group are refused.
+- Refused: `node=` where the node does not have the parameter (coefficients without
+  covariates, `"b.poly"` or `"b.binary"` without such items), `node=` for the
+  missing-covariate priors, and a node that is not an integer.
+- Discriminations correlated across nodes (`a_corr`): a `LogNormalPrior` is refused
+  (a truncated normal was used instead), and a prior the user sets keeps its fixed
+  variance also when it equals the package default.
+- Fixed variances given as NumPy integers or 32-bit floats are used as given; they
+  became 1 (or 0.5 for logit slopes). So is a `TruncNormalPrior` without bounds on
+  locations. A slot that holds neither a number nor a prior is refused.
+
 ### Fixed (discriminations below their bound)
 - **Probit discriminations could be drawn below 0.** When an item relates
   negatively to the trait that the other items define, the untruncated mean of its

@@ -109,7 +109,7 @@ def test_b_variance_columns_follow_their_group():
         col = f"b.variance_{label}"
         if col in res.param_names:
             assert last[res.param_names.index(col)] == pytest.approx(
-                res.final_params["b.variance"][g], rel=1e-5)
+                res.final_params["b.variance"][g]["b"], rel=1e-5)
 
 
 def test_coefficient_variance_in_chain():

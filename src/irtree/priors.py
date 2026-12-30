@@ -37,9 +37,10 @@ Variance hyperparameters:
     The variance slot of a NormalPrior / TruncNormalPrior holds either a
     float (fixed) or a PriorSpec on (0, ∞), which makes the variance a
     parameter estimated each iteration.  One variance exists per latent
-    dimension (theta) or per sharing group (b, a, beta, kappa, gamma); it is
-    resolved from the dimension's or group's first node, so a node-level
-    set() on that node sets it.  InvGammaPrior → exact Gibbs (conjugate);
+    dimension (theta) or per sharing group (b, a, beta, kappa, gamma), and
+    two at a mixed node ("b.binary", "b.poly").  A prior set on any node of a
+    dimension or group applies to all of it; different priors on two of its
+    nodes are refused when the fit starts.  InvGammaPrior → exact Gibbs (conjugate);
     any other PriorSpec (e.g. HalfNormalPrior on the sd) → MH.
 
 DEFAULTS
@@ -161,6 +162,26 @@ class PriorSpec(ABC):
     def display(self, param_name: str) -> str:
         """Human-readable string for priors.summary() TABLE 1."""
 
+    def _plain_numbers(self, *names: str) -> None:
+        """Store each named slot as a plain Python number.
+
+        A NumPy scalar (``np.int64(9)``, ``np.float32(0.5)``, an entry of an
+        array) is converted; a PriorSpec (an estimated mean or variance) and
+        None are kept.  Anything else is refused: the sampler reads these
+        slots as numbers and must never fall back to a value of its own.
+        """
+        for name in names:
+            value = getattr(self, name)
+            if value is None or isinstance(value, PriorSpec):
+                continue
+            if isinstance(value, np.generic) or (isinstance(value, np.ndarray) and value.ndim == 0):
+                value = value.item()
+            if isinstance(value, bool) or not isinstance(value, (int, float)):
+                raise TypeError(
+                    f"{type(self).__name__}: {name} must be a number"
+                    f"{' or a prior' if name in ('mean', 'variance') else ''}; got {value!r}.")
+            setattr(self, name, value)
+
     @staticmethod
     def _bounds_str(lower: float | None, upper: float | None) -> str:
         """Return a bounds suffix string, or '' if unbounded."""
@@ -192,6 +213,7 @@ class InvGammaPrior(PriorSpec):
     upper: float | None = None
 
     def __post_init__(self):
+        self._plain_numbers("alpha", "beta", "lower", "upper")
         self._validate_bounds(self.lower, self.upper)
 
     def free_slots(self) -> list[str]:
@@ -231,6 +253,7 @@ class NormalPrior(PriorSpec):
     upper:    float | None = None
 
     def __post_init__(self):
+        self._plain_numbers("mean", "variance", "lower", "upper")
         self._validate_bounds(self.lower, self.upper)
 
     def free_slots(self) -> list[str]:
@@ -259,6 +282,7 @@ class LogNormalPrior(PriorSpec):
     upper:    float | None = None
 
     def __post_init__(self):
+        self._plain_numbers("mean", "variance", "lower", "upper")
         self._validate_bounds(self.lower, self.upper)
 
     def free_slots(self) -> list[str]:
@@ -287,6 +311,7 @@ class BetaPrior(PriorSpec):
     upper: float | None = None
 
     def __post_init__(self):
+        self._plain_numbers("alpha", "beta", "lower", "upper")
         self._validate_bounds(self.lower, self.upper)
 
     def free_slots(self) -> list[str]:
@@ -319,6 +344,7 @@ class LKJPrior(PriorSpec):
     upper: float | None = None
 
     def __post_init__(self):
+        self._plain_numbers("eta", "lower", "upper")
         self._validate_bounds(self.lower, self.upper)
         if self.eta <= 0:
             raise ValueError(f"LKJPrior eta must be > 0; got {self.eta}.")
@@ -355,6 +381,8 @@ class FixedCorrelation(PriorSpec):
     rho: float | np.ndarray = 0.0
 
     def __post_init__(self):
+        if isinstance(self.rho, np.generic) or (isinstance(self.rho, np.ndarray) and self.rho.ndim == 0):
+            self.rho = self.rho.item()
         if isinstance(self.rho, (int, float)):
             rho_f = float(self.rho)
             if rho_f != 0.0 and not (-1.0 < rho_f < 1.0):
@@ -415,6 +443,7 @@ class HalfNormalPrior(PriorSpec):
     upper: float | None = None
 
     def __post_init__(self):
+        self._plain_numbers("scale", "lower", "upper")
         self._validate_bounds(self.lower, self.upper)
         if self.scale <= 0:
             raise ValueError(f"HalfNormalPrior scale must be > 0; got {self.scale}.")
@@ -480,6 +509,7 @@ class TruncNormalPrior(PriorSpec):
     upper:    float | None = None
 
     def __post_init__(self):
+        self._plain_numbers("mean", "variance", "lower", "upper")
         self._validate_bounds(self.lower, self.upper)
 
     def free_slots(self) -> list[str]:
@@ -780,6 +810,9 @@ class Priors:
     #: declared b or a correlation block without one is estimated with LKJ(1)
     #: (mcmc_sampler._effective_priors); a user prior is always kept.
     _user_corr: set                                 = field(default_factory=set, repr=False)
+    #: (param, node) pairs the user set with set(); node None = all nodes.  A
+    #: prior the user chose is kept even when it equals the package default.
+    _user_set: set                                  = field(default_factory=set, repr=False)
 
     # ------------------------------------------------------------------
     # Primary constructor
@@ -881,8 +914,17 @@ class Priors:
         parameter (e.g. the identification default theta ~ N(0, 1) on
         dimensions with free discriminations), so it applies everywhere.
         ``node`` is 1-based.  See ``_set_impl`` for the validation rules.
+
+        A parameter shared by several nodes (a trait, or a sharing group of
+        ``Constraints``) is one parameter with one prior.  A prior set on any
+        one of its nodes applies to all of them; different priors on two of
+        them stop the fit with an error.
         """
+        if node is not None and not isinstance(node, (int, np.integer)):
+            raise TypeError(f"node must be an integer (1-based); got {node!r}.")
+        node = None if node is None else int(node)
         self._set_impl(param, prior_spec, node=node, force=force)
+        self._user_set.add((param, None if node is None else node - 1))
         if node is None:
             for key in [k for k in self._auto_node_level if k[0] == param]:
                 self.node_level.pop(key, None)
@@ -1031,6 +1073,11 @@ class Priors:
                         f"node={node} is out of range for a {self._n_nodes}-node "
                         f"tree (valid: 1–{self._n_nodes})."
                     )
+                if self._node_models and param not in _location_slots(self._node_models[node_0]):
+                    what = "polytomous items" if param == "b.poly" else "binary items next to polytomous ones"
+                    raise ValueError(
+                        f"'{param}' has no effect at node {node}, which has no {what}. "
+                        f"Set 'b' there instead.")
                 _warn_halfnormal_variance("b", prior_spec)
                 self.node_level[(param, node_0)] = prior_spec
             else:
@@ -1047,7 +1094,11 @@ class Priors:
                     f"tree (valid: 1–{self._n_nodes})."
                 )
             base = _base_param(param)
-            if base in ("a", "c"):
+            if base in _MISSING_PARAMS:
+                raise TypeError(
+                    f"'{param}' has one prior for all nodes and takes no node= argument "
+                    f"(got node={node}).")
+            if base in ("a", "c", "beta", "kappa", "gamma"):
                 valid = self._param_nodes.get(base, [])
                 if node_0 not in valid:
                     raise ValueError(
@@ -1239,6 +1290,13 @@ class Priors:
         print(header)
         print(rule1)
 
+        def key_at(base_param, r):
+            """The key read at node r: thresholds use "b.poly" (falls back to "b")."""
+            if base_param == "b" and self._node_models:
+                slots = _location_slots(self._node_models[r])
+                return slots[0] if len(slots) == 1 else "b"
+            return base_param
+
         for base_param in ("theta", "b", "a", "c"):
             nodes_for = self._param_nodes.get(base_param, [])
             row = f"{base_param:<14}"
@@ -1246,7 +1304,7 @@ class Priors:
                 if r not in nodes_for:
                     row += f"  {'—':<{col_w}}"
                 else:
-                    spec, level = self._resolve_with_level(base_param, r)
+                    spec, level = self._resolve_with_level(key_at(base_param, r), r)
                     cell = spec.display(base_param) + f" [{level}]"
                     row += f"  {cell:<{col_w}}"
             print(row)
@@ -1297,15 +1355,17 @@ class Priors:
                     continue
                 cells = {}
                 for r in nodes_for:
-                    spec = self.resolve(base_param, r)
+                    spec = self.resolve(key_at(base_param, r), r)
                     if "variance" in spec.free_slots():
                         hyper_dist = spec.variance
-                        level = self._resolve_level(base_param, r)
+                        level = self._resolve_level(key_at(base_param, r), r)
                         cells[r] = hyper_dist.display(f"{base_param}.variance") + f" [{level}]"
                 if not cells:
                     continue
                 all_free = (set(cells.keys()) == set(nodes_for))
-                no_overrides = not any((base_param, r) in self.node_level for r in cells)
+                no_overrides = (not any((key_at(base_param, r), r) in self.node_level
+                                        or (base_param, r) in self.node_level for r in cells)
+                                and len(set(map(str, cells.values()))) == 1)
                 shared = all_free and no_overrides
                 row = f"{base_param + '.variance':<20}"
                 for r in range(R):
@@ -1519,6 +1579,18 @@ def build_default_priors(spec, node_models: list) -> Priors:
 # ===========================================================================
 # Internal utilities
 # ===========================================================================
+
+def _location_slots(node_model) -> tuple[str, ...]:
+    """Prior keys that apply to a node's locations.
+
+    One mean and one variance per location group ("b", or "b.poly" for the
+    thresholds of a polytomous node); a mixed node has separate ones for its
+    binary items and its thresholds.
+    """
+    if getattr(node_model, "is_mixed", False):
+        return ("b.binary", "b.poly")
+    return ("b.poly",) if node_model.n_outcomes > 2 else ("b",)
+
 
 def _base_param(param: str) -> str:
     """Extract base parameter name from dot-notation."""
