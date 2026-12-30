@@ -201,6 +201,7 @@ from irtree.priors import (
     Priors,
     PriorSpec,
     TruncNormalPrior,
+    _check_equicorrelation,
     _location_slots,
 )
 from irtree.priors import _make_defaults as _make_default_priors
@@ -462,20 +463,35 @@ def _share_group_priors(priors: Priors, con, R: int) -> Priors:
     b, a, c, kappa and gamma in a sharing group) has a single prior.  A
     node-level prior on any member is copied to all of them, so every lookup
     returns it whichever member it asks for.  Different node-level priors on
-    two members contradict each other and are refused.
+    two members contradict each other and are refused.  Locations are compared
+    slot by slot ("b", or "b.binary" and "b.poly"), as they are read: a prior
+    on "b" counts for a slot unless the node has one for that slot itself.
     """
     spec = getattr(priors, "_spec", None)
     dims = getattr(spec, "dim_to_nodes", None) or [[r] for r in range(R)]
     b_groups = con.b_groups_for(R)
     auto = getattr(priors, "_auto_node_level", set())
+    models = getattr(priors, "_node_models", None) or []
     copied: dict[tuple[str, int], PriorSpec] = {}
+
+    def set_by_user(key, r):
+        """The node-level prior the user set that node r reads for ``key``."""
+        for k in ((key, "b") if key in ("b.binary", "b.poly") else (key,)):
+            if (k, r) in priors.node_level and (k, r) not in auto:
+                return priors.node_level[(k, r)]
+        return None
+
     for key, groups in (("theta", dims), ("beta", dims), ("b", b_groups), ("b.binary", b_groups),
                         ("b.poly", b_groups), ("kappa", b_groups), ("a", con.a_groups_for(R)),
                         ("c", con.c_groups_for(R)), ("gamma", con.gamma_groups_for(R))):
         for grp in groups:
-            given = {r: priors.node_level[(key, r)] for r in sorted(grp)
-                     if (key, r) in priors.node_level and (key, r) not in auto}
-            if len(grp) < 2 or not given:
+            if len(grp) < 2:
+                continue
+            if key in ("b", "b.binary", "b.poly") and models \
+                    and not any(key in _location_slots(models[r]) for r in grp):
+                continue          # these nodes do not read this slot
+            given = {r: pr for r in sorted(grp) if (pr := set_by_user(key, r)) is not None}
+            if not given:
                 continue
             first, *rest = given
             for r in rest:
@@ -1024,6 +1040,46 @@ def _start_corr(spec, G: int) -> np.ndarray:
     if G == 2:
         C[0, 1] = C[1, 0] = _start_rho(spec)
     return C
+
+
+def _check_correlation_priors(priors, constraints, R: int) -> None:
+    """Refuse correlation settings that the correlated blocks cannot use.
+
+    A fixed correlation must fit its block: a scalar must give a positive
+    definite matrix for the size of the block, a matrix must have that size,
+    and a trait matrix must be 0 between different ``theta_corr`` blocks.
+    Correlated discriminations also need a normal prior truncated at 0 (see
+    _refuse_unusable_correlated_slope_priors).
+    """
+    con = constraints if constraints is not None else NO_CONSTRAINTS
+    for key, groups in (("b.correlation", con.b_corr_groups_for(R)),
+                        ("a.correlation", con.a_corr_groups_for(R))):
+        prior = priors.resolve(key, None)
+        # The other families are checked, with their warnings, in the layout.
+        if isinstance(prior, (FixedCorrelation, LKJPrior)):
+            for cg in groups:
+                priors._validate_corr_prior(key, prior, G=len(cg))
+
+    spec = priors.resolve("theta.correlation", None)
+    D = getattr(priors, "_n_latent_dims", 0)
+    if isinstance(spec, FixedCorrelation) and D >= 2:
+        blocks = _theta_corr_blocks(constraints, D)[0]
+        if np.isscalar(spec.rho):
+            for b_ in blocks:
+                _check_equicorrelation("theta.correlation", spec.rho, len(b_))
+        else:
+            rho = np.asarray(spec.rho, dtype=np.float64)
+            within = np.eye(D, dtype=bool)
+            for b_ in blocks:
+                within[np.ix_(b_, b_)] = True
+            if rho.shape == (D, D) and np.any(rho[~within] != 0.0):
+                d1, d2 = np.argwhere(~within & (rho != 0.0))[0]
+                raise ValueError(
+                    f"The fixed theta.correlation matrix has {rho[d1, d2]:g} between latent "
+                    f"dimensions {d1 + 1} and {d2 + 1}, which are not in the same theta_corr block. "
+                    f"Traits in different blocks are independent: set that entry to 0, or put both "
+                    f"dimensions in one block.")
+    _refuse_unusable_correlated_slope_priors(priors, constraints, R)
 
 
 def _refuse_unusable_correlated_slope_priors(priors, constraints, R: int) -> None:
@@ -2255,7 +2311,7 @@ def run_chain(
     # covariate name or an inconsistent shared-dimension declaration fails
     # immediately rather than deep inside sampling.
     # Enforce the documented sharing / correlation rules (Constraints
-    # conditions 1-11 and theta_corr blocks).
+    # conditions 1-12 and theta_corr blocks).
     if constraints is not None and spec is not None:
         constraints.validate(spec, node_models)
     # One link per latent dimension (probit and logit units differ by ~1.7).
@@ -2279,7 +2335,7 @@ def run_chain(
     # at 0, so small slope variances are not pushed up).  Applied to a copy
     # of the priors; a user-set fixed or hierarchical variance is respected.
     priors = _effective_priors(priors, constraints, R)
-    _refuse_unusable_correlated_slope_priors(priors, constraints, R)
+    _check_correlation_priors(priors, constraints, R)
 
     param_names, offsets = _build_chain_layout(
         data, node_models, priors, spec=spec, constraints=constraints,
@@ -3440,7 +3496,7 @@ def run_chain(
                         nm_r, data.Y_star[r], data.T[r],
                         params["theta"][d], params["b"][g_b],
                         params["a"][g_a], params["c"][g_c], _offset,
-                        priors.resolve("a", r), step_a, rng,
+                        _a_prior_now(r), step_a, rng,      # current variance if estimated
                         common=bool(getattr(nm_r, "common_discrimination", False)),
                     )
                     params["a"][g_a] = a_new
@@ -3482,8 +3538,12 @@ def run_chain(
         for g in a_multi_groups:
             if a_node_in_a_corr[_a_groups_all[g][0]]:
                 continue          # updated in the correlated-a block
+            # Probit members: 2PL nodes and 3PL nodes (on their ability cells).
+            # Ask the node model: dispatch.has_discrimination is False for
+            # every guessing node.
             member_nodes = [r_m for r_m in _a_groups_all[g]
-                            if dispatch[r_m].has_discrimination
+                            if node_models[r_m].has_discrimination
+                            and dispatch[r_m].is_augmentable
                             and params["a"][g] is not None
                             and r_m in ab_idx_by_node]
             logit_members = [r_m for r_m in _a_groups_all[g]
@@ -3520,7 +3580,7 @@ def run_chain(
                 parts   = _parts()
                 offs_l  = {r_m: _node_offset(r_m, params, cov_index, data)
                            for r_m in logit_members}
-                prior_a = priors.resolve("a", rep)
+                prior_a = _a_prior_now(rep)          # current variance if estimated
                 a_curr  = np.asarray(params["a"][g], float)
                 key_a   = f"a_shared_{g}"
                 step    = adapt_states[key_a].step_size if key_a in adapt_states else 0.3
@@ -3742,6 +3802,9 @@ def run_chain(
             offs = {r: _node_offset(r, params, cov_index, data) for r in lm}
             Hl = _logit_info(lm, axis=0)
             b_cur = params["b"][g]
+            # Thresholds are ordered; the steps of a GPCM are not.
+            in_order = (_within_order if isinstance(node_models[members[0]], GRMNode)
+                        else (lambda ll: ll))
 
             def col_ll(b_val, cols):
                 tot = np.zeros(I)
@@ -3770,7 +3833,7 @@ def run_chain(
                 new, acc = _mh_diag_units(
                     cur, np.full(cur.shape, 1 / v), np.full(cur.shape, mu / v),
                     1 / v + Hl[pi_][:, None] + 0 * cur,
-                    lambda vals: col_ll(_mk(b_bin_new, vals), pi_),
+                    in_order(lambda vals: col_ll(_mk(b_bin_new, vals), pi_)),
                     _step(f"bpoly_mh_{g}"), rng)
                 _adapt(f"bpoly_mh_{g}", acc)
                 params["b"][g] = _mk(b_bin_new, new)
@@ -3806,7 +3869,7 @@ def run_chain(
                     new, acc = _mh_diag_units(
                         b_arr, np.full(b_arr.shape, 1 / v), np.full(b_arr.shape, mu / v),
                         1 / v + Hl[:, None] + 0 * b_arr,
-                        lambda vals: col_ll(vals, _all_items),
+                        in_order(lambda vals: col_ll(vals, _all_items)),
                         _step(f"b_mh_{g}"), rng)
                     params["b"][g] = new
                 _adapt(f"b_mh_{g}", acc)
@@ -5362,6 +5425,19 @@ def _threshold_proposal_scale(Y_list, T_list, K, cols=None):
     return out
 
 
+def _within_order(col_ll):
+    """Restrict item-wise GRM threshold proposals to increasing order.
+
+    The prior on an item's thresholds is a normal restricted to
+    tau_1 < ... < tau_K.  ``col_ll`` sums the likelihood of the observed
+    responses, which says nothing about the order when an item has no response
+    in a category (or none at all), so the restriction is applied here.
+    """
+    def wrapped(vals):
+        return np.where(np.all(np.diff(vals, axis=1) > 0.0, axis=1), col_ll(vals), -np.inf)
+    return wrapped
+
+
 def _mh_ordered_thresholds(T_cur, col_ll, mu0, var, step, rng, scale=None):
     """Cowles (1996) MH step for ordered thresholds, item by item.
 
@@ -5476,7 +5552,11 @@ def _a_logprior_natural(a_vec: np.ndarray, prior) -> np.ndarray:
     a_vec = np.asarray(a_vec, dtype=np.float64)
     mean = float(getattr(prior, "mean", 1.0))
     var  = getattr(prior, "variance", 0.5)
-    var  = float(var) if isinstance(var, (int, float)) else 0.5
+    if isinstance(var, PriorSpec):
+        raise TypeError(
+            "_a_logprior_natural needs the current value of an estimated variance; "
+            f"got the prior {var!r} (see _a_prior_now in run_chain).")
+    var  = float(var)
     if isinstance(prior, LogNormalPrior):
         return -0.5 * (np.log(a_vec) - mean) ** 2 / var - np.log(a_vec)
     lp = -0.5 * (a_vec - mean) ** 2 / var

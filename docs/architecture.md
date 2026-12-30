@@ -379,7 +379,10 @@ augmentable).
 Samejima (1969) cumulative step functions Ψ_k(θ) = Φ(a_i(θ + offset − τ_k)),
 with category probabilities as differences of adjacent Ψ. Thresholds must
 be ordered per item; `GRMNode.log_prob` returns −∞ for disordered
-thresholds, so any MH proposal that violates order is rejected. The
+thresholds, so any MH proposal that violates order is rejected
+(for every response to the item, also when nobody used the category whose
+probability is negative; `_within_order` applies the same restriction to
+items without responses). The
 threshold array has shape [I, M−1]. By default a_i = 1; with
 `discrimination=True` a polytomous probit node is still augmented: Z has
 mean a_i(θ + offset) and cut points a_i τ, the thresholds and a_i move by
@@ -650,7 +653,7 @@ irtree/                              # repository root
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
 │   ├── conftest.py
-│   └── test_*.py                    # 47 files, one per module or capability
+│   └── test_*.py                    # 51 files, one per module or capability
 ├── notebooks/
 │   └── tests/                       # the inspectable test notebooks (00–50)
 └── replication/                     # the runs behind Sections 6 and 7 of the paper
@@ -1050,8 +1053,12 @@ InverseWishartPrior(scale=None, df=None); InverseWishartPrior.vague(G)
 
 When the tree and constraints are known (`IRTree.validate`, start of a fit),
 `_share_group_priors` gives a shared parameter the prior set on any one of its
-nodes and refuses different priors on two of them, and correlated slopes with a
-prior other than a normal truncated at 0 are refused.
+nodes and refuses different priors on two of them (locations are compared slot by
+slot, so a prior on `"b"` and one on `"b.poly"` can conflict). Then
+`_check_correlation_priors` refuses a fixed correlation that does not fit its
+block (a scalar that is not positive definite for its size, a matrix of another
+size, a trait matrix that is not 0 between `theta_corr` blocks) and correlated
+slopes with a prior other than a normal truncated at 0.
 
 -   **Every accepted prior is honoured** (`_check_sampler_support`): location
     priors (θ, b, `b.binary`, `b.poly`, β, κ, γ) are unbounded Normals, θ's
@@ -1077,7 +1084,9 @@ hyperparameters by their chain column names (`sigma2_1`, `b.variance_1&3`,
 `a.variance_2`, `rho_1_2`, `b.rho_1_2`, `beta.variance_1`), computed by the
 same rules as the chain layout (`hyperparameter_column_names`); pass the
 fit's `constraints` to get the shared-group labels. `priors.summary(constraints)`
-prints the same names under TABLE 2.
+prints the same names under TABLE 2, and shows the priors the sampler uses with
+these constraints (`_effective_priors`): a prior set on one node of a shared
+parameter appears at all its nodes.
 
 ## 9.8 progress.py — Progress Reporting
 
@@ -1134,6 +1143,7 @@ and `b.variance_1&3`; θ on a shared dimension gives `theta_2&3_p` and
 | a-group members have discriminations; c-group members have guessing (probit 3PL; logit 3PL in a c group is `NotImplementedError`) | `ValueError` |
 | b_corr members have scalar b; no two members from one b-sharing group | `ValueError` |
 | a_corr members have discriminations; no two members from one a-sharing group | `ValueError` |
+| b_corr groups do not overlap; a_corr groups do not overlap (nodes that share the parameter count as one) | `ValueError` |
 | theta_corr blocks: 1-based dimensions, ≥ 2 per block, no repeats, disjoint | `ValueError` |
 
 Covariate declarations on shared parameters are validated in `data_prep`

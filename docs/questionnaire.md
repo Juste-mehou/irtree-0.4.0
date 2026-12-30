@@ -311,7 +311,9 @@ person, one column per item) or long (one row per person-item cell).
 
 - **Description:** `NaN` is always missing. List any other codes (e.g. 99). A
   missing response is excluded from the likelihood (valid under MCAR/MAR); a
-  missing covariate value is estimated each iteration.
+  missing covariate value is estimated each iteration. Covariate codes are
+  looked for before any formula or centering; a missing value in a categorical
+  term of a formula is refused.
 - **Type:** list of numbers, for responses and for covariates
 - **Default:** (99,) for both
 - **Asked when:** always (covariate codes only when Q1.0 = yes)

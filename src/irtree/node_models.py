@@ -670,7 +670,7 @@ class GRMNode(NodeModel):
         ``b_r``: ``[I, M-1]`` for M ≥ 3; ``[I]`` for M = 2.
         Thresholds must be ordered (τ_1 < τ_2 < ... < τ_{M-1}) per item
         for M ≥ 3.  Disordered thresholds produce ``-inf`` in ``log_prob``
-        and are rejected by the MH sampler.
+        for every response to the item, and are rejected by the MH sampler.
 
     *Mixed:*
         ``b_r``: ``NodeBParams`` with ``b_binary [I_bin]`` and
@@ -974,6 +974,15 @@ class GRMNode(NodeModel):
         p_idx = np.arange(P)[:, None]
         i_idx = np.arange(I)[None, :]
         result = np.log(cat_prob[p_idx, i_idx, y_int])
+
+        # An item with decreasing thresholds has a negative category
+        # probability, so it has no likelihood, whichever category was
+        # observed.  The clip above sees only the observed category and would
+        # let an unused one hide it.  Equal thresholds (a chain stored in 32
+        # bits can tie two close ones) are a valid limit: an empty category.
+        disordered = np.any(np.diff(b_2d, axis=1) < 0.0, axis=1)
+        if np.any(disordered):
+            result[:, disordered] = -np.inf
 
         return result
 

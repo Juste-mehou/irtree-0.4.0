@@ -36,6 +36,8 @@ Restrictions enforced by validate():
   Condition 9:  No two nodes from the same b-sharing group in one b_corr group.
   Condition 10: Every node in an a_corr group must have has_discrimination=True.
   Condition 11: No two nodes from the same a-sharing group in one a_corr group.
+  Condition 12: b_corr groups do not overlap, and a_corr groups do not overlap
+                (nodes that share the parameter count as one).
 
 SAMPLER-FACING API
 ------------------
@@ -139,10 +141,10 @@ class Constraints:
     b_corr : list[list[int]]
         Cross-node b-correlation groups.  Each sub-list contains 1-based
         node indices (one from each sharing group to be correlated).
-        All nodes must have n_outcomes==2.
+        All nodes must have n_outcomes==2.  Groups must not overlap.
     a_corr : list[list[int]]
         Cross-node a-correlation groups.  All nodes must have
-        has_discrimination=True.
+        has_discrimination=True.  Groups must not overlap.
     theta_corr : list[list[int]]
         Latent-dimension correlation groups. Each sub-list contains 1-based
         LATENT DIMENSION indices (not node indices) that form one estimated
@@ -468,6 +470,7 @@ class Constraints:
                         f"in the same correlation group.  Specify one "
                         f"representative node per sharing group."
                     )
+            self._check_corr_groups_disjoint("b_corr", self.b_corr, b_n2g)
 
         # Validate a_corr groups (conditions 10–11)
         if self.a_corr:
@@ -502,6 +505,7 @@ class Constraints:
                         f"belong to the same a-sharing group.  Specify one "
                         f"representative node per sharing group."
                     )
+            self._check_corr_groups_disjoint("a_corr", self.a_corr, a_n2g)
 
         # Validate theta_corr blocks (latent-dimension correlation subsets)
         if self.theta_corr:
@@ -586,6 +590,28 @@ class Constraints:
                     )
                 all_nodes_seen[n0] = gi
             compat_fn(grp, node_models, attr_name, gi)
+
+    @staticmethod
+    def _check_corr_groups_disjoint(name, corr, node_to_group):
+        """Condition 12: a parameter belongs to at most one correlation group.
+
+        Each group is drawn from its own joint normal prior, so a parameter in
+        two groups would have two priors and only the last draw would count.
+        Nodes that share the parameter count as one.
+        """
+        seen: dict[int, tuple[int, int]] = {}
+        for ci, grp in enumerate(corr):
+            for n in grp:
+                g = node_to_group[n - 1]
+                if g in seen:
+                    c0, n0 = seen[g]
+                    who = (f"node {n} is" if n == n0 else
+                           f"nodes {n0} and {n} share one {name[0]}, which is")
+                    raise ValueError(
+                        f"{name}: {who} in group {c0 + 1} ({corr[c0]}) and group {ci + 1} ({grp}). "
+                        f"Correlation groups must not overlap. To correlate all of them, use one "
+                        f"group with every node.")
+            seen.update({node_to_group[n - 1]: (ci, n) for n in grp})
 
     @staticmethod
     def _check_group_range(grp, R, label):

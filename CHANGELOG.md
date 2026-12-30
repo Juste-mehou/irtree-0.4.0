@@ -6,6 +6,43 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (graded response thresholds out of order)
+- When nobody used one category of an item, a logit graded response node could
+  return thresholds in the wrong order, with a likelihood that was not a valid
+  probability. The same held for a mixed probit node with discriminations, and for
+  probit graded response nodes with discriminations that are shared or correlated.
+  Thresholds are now kept in order for every item, also for an item without
+  responses. `GRMNode.log_prob` returns minus infinity for thresholds out of order,
+  as documented. Items whose categories were all used are not affected.
+
+### Fixed (discriminations)
+- Discriminations shared between nodes ignored the responses at probit 3PL nodes.
+  Two 3PL nodes kept every shared slope at 1; a 3PL node with a 2PL or logit node
+  left the slope to the other node, with an interval that was too wide.
+- An estimated variance of the discriminations had no effect at logit nodes (2PL,
+  3PL, graded response, partial credit, and slopes shared with them): they used a
+  variance of 0.5.
+
+### Fixed (correlation groups)
+- Overlapping `b_corr` groups, and overlapping `a_corr` groups, are refused. Each
+  group was drawn on its own, so only the last correlation of a shared node held.
+- A fixed correlation must fit its block: a matrix of another size, a common value
+  too negative for the number of members, and a trait matrix that is not 0 between
+  `theta_corr` blocks are refused. A matrix given as a nested list is now checked.
+
+### Fixed (missing codes in covariates)
+- `load_data` looks for `covariate_missing_codes` in the tables as given. It looked
+  after formulas, centering and scaling, so `C(g)` made a category of the code 99,
+  and a centered value that happened to be 99 was marked missing.
+- A missing value in a categorical term of a formula is refused with an explanation.
+  A missing text value became a category of its own.
+
+### Fixed (priors of shared parameters)
+- Different priors on two nodes that share locations are refused also when one is
+  set on `"b"` and the other on `"b.poly"` or `"b.binary"`.
+- `priors.summary(constraints)` shows the priors the sampler uses: a prior set on
+  one node of a shared parameter appears at all its nodes.
+
 ### Documentation
 - User guide, Section 8: what each convergence flag suggests, what to do about it,
   and how to weigh flags in a model with many parameters.

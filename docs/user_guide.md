@@ -169,7 +169,7 @@ m_long = (irtree.IRTree(tree=irtree.disengagement_tree())
 |---|---|---|
 | `categories_start` | none, required | 1 if the categories are coded 1 to K, 0 if coded 0 to K−1. There is no default because a wrong value can shift every response by one category without an error |
 | `missing_codes` | `(99,)` | codes for a missing response. Empty cells are always missing |
-| `covariate_missing_codes` | `(99,)` | the same for covariates |
+| `covariate_missing_codes` | `(99,)` | the same for covariates. The codes are looked for in the tables as given, before formulas, `center` and `scale` |
 | `center`, `scale` | `False` | `True` for every column that is not constant, or a dictionary such as `{"X": ["escs"], "Q": True}` |
 | `formulas` | none | patsy formulas per kind, such as `{"X": "C(gender) + escs"}` |
 | `drop_intercept` | `True` | drops the intercept that patsy adds to each formula |
@@ -180,7 +180,9 @@ are missing at random; otherwise, model them as a category of the tree.
 
 **Missing covariate values** are parameters, drawn at each iteration. Their
 default N(0, 1) prior suits standardized covariates, so use `center` and `scale`
-for covariates with missing values.
+for covariates with missing values. A missing value in a categorical term of a
+formula, such as `C(group)`, is refused: give missing values a category of their
+own in the table, or leave the term out.
 
 **Intercepts.** No intercept column is needed: the estimated location mean of
 each location group is its intercept (Section 6). Centering is optional. It only
@@ -333,8 +335,11 @@ ers.build()["constraints"].summary()
 | `share(a=...)` | one discrimination per item (not Rasch, not a common discrimination) |
 | `share(c=...)` | probit three-parameter items |
 | `share(gamma=...)` | the same person-by-item covariates |
-| `correlate(b=...)` | items with two outcomes; no two nodes that share locations |
-| `correlate(a=...)` | one discrimination per item; no two nodes that share discriminations |
+| `correlate(b=...)` | items with two outcomes; no two nodes that share locations; no node in two groups |
+| `correlate(a=...)` | one discrimination per item; no two nodes that share discriminations; no node in two groups |
+
+To correlate three nodes with each other, use one group: `correlate(b=[1, 2, 3])`,
+not `[1, 2]` and `[2, 3]`.
 
 Two checks are left to you for now. Locations or discriminations shared by a
 probit and a logit node (issue #16), or by a graded response and a partial credit
@@ -350,7 +355,8 @@ one, for all nodes or for one node:
 ```python
 m.prior("a", irtree.TruncNormalPrior(1, 0.25, lower=0), node=2)
 m.prior("theta.correlation", irtree.LKJPrior(eta=2.0))
-m.build()["priors"].summary()          # every prior in force, and its level
+b = m.build()
+b["priors"].summary(b["constraints"])  # every prior in force, and its level
 ```
 
 ### Parameter names and defaults
