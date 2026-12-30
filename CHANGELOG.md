@@ -6,6 +6,18 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed (stationarity tests passed after a discard, one chain)
+- A parameter that passes Geweke only after early draws are discarded is no
+  longer a WARN; Heidelberger-Welch already worked this way. A WARN means that
+  one of the two tests never passes, a FAIL that neither does.
+- The console and the HTML report say, for each test, how many parameters needed
+  a discard and how large it was. For Heidelberger-Welch this was visible only in
+  the `hw_n_discarded` column.
+
+### Fixed (what the Heidelberger-Welch test detects)
+- The docstring and the HTML report said that the test detects drift in any
+  moment. It detects drift in the mean only.
+
 ### Changed (the chains start in different places)
 - `irtree_fit(starts="spread")` and `.fit(starts="spread")`, the default: chain 1
   starts as before, and each later chain from the same values moved at random

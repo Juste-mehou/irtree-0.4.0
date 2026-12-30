@@ -1355,10 +1355,10 @@ a 2000-row table and easy to read in their own section.
 
 -   **PASS** — no sign of a problem.
 -   **WARN** — usable but check: low bulk or tail ESS, high MCSE, or R-hat
-    slightly above 1. With one chain, also: a burn-in is recommended, or one
-    of the two stationarity tests fails.
+    slightly above 1. With one chain, also: one of the two stationarity tests
+    fails even after the first half of the draws is discarded.
 -   **FAIL** — R-hat exceeds its hard threshold, or the draws never change.
-    With one chain, also: both stationarity tests fail.
+    With one chain, also: both stationarity tests fail in this way.
 -   **FIXED** — a value held constant by the model (`MCMCResult.fixed_params`:
     trait variances fixed by the prior). It gets no diagnostics and is not
     counted among the assessed parameters.
@@ -1371,8 +1371,8 @@ length of the run, which a cutoff at one lag does not.
 | Diagnostic | 1 chain | ≥ 2 chains | Notes |
 |----|----|----|----|
 | R-hat | undefined (raises) | yes | Rank-normalized split R-hat, the larger of the unfolded (location) and folded (spread) versions (Vehtari et al., 2021) |
-| Geweke | yes | not computed | First 10% vs last 50%, spectral variances; a sweep over later starts gives the recommended burn-in |
-| Heidelberger-Welch | yes | not computed | Cramér–von Mises on the normalized cumulative sum, progressive discard up to 50% (no half-width test) |
+| Geweke | yes | not computed | First 10% vs last 50%, spectral variances; a sweep over later starts gives the recommended burn-in, reported without setting a status |
+| Heidelberger-Welch | yes | not computed | Cramér–von Mises on the normalized cumulative sum, progressive discard up to 50% (no half-width test). Tests the mean only. A pass after a discard is reported but sets no status, because at least 5% of the parameters of a stationary chain fail the first test by chance |
 | ESS bulk / tail | yes | yes | Split chains, with the between-chain variance (Vehtari et al., 2021). Bulk: rank-normalized draws. Tail: the smaller ESS of the indicators of the 5% and 95% quantiles |
 | MCSE, MCSE/SD | yes | yes | Error of the posterior mean: SD/√(ESS of the draws themselves, not of their ranks) |
 | ACF | yes | first chain | For information; lags match the SAS PROC MCMC convention |

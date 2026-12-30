@@ -1261,6 +1261,8 @@ def _worst(values: dict, pick) -> float:
 
 
 def _convergence_html(rep) -> str:
+    from irtree.diagnostics import late_passes
+
     color_class = {"PASS": "verdict-pass",
                    "WARN": "verdict-warn",
                    "FAIL": "verdict-fail"}.get(rep.summary_status, "")
@@ -1276,12 +1278,7 @@ def _convergence_html(rep) -> str:
         f"{rep.n_samples} stored samples per chain.</p>",
     ]
 
-    if rep.n_needs_burnin:
-        pct = int(round(100 * rep.recommended_burnin))
-        lines.append(
-            f"<p>{rep.n_needs_burnin} parameter(s) flagged <em>only</em> for "
-            f"under-warmup: resolve by discarding the first ~{pct}% "
-            f"(recommended burn-in).</p>")
+    lines += [f"<p>{line}</p>" for line in late_passes(rep)]
     if rep.n_not_converged:
         lines.append(
             f"<p>{rep.n_not_converged} parameter(s) did not converge even after "
@@ -1507,9 +1504,8 @@ def _build_reason_text(name: str, rep) -> str:
         elif gstat == "converged_after_burnin":
             pct = int(round(100 * gk)) if gk is not None else 0
             lines.append(
-                f"<b>Geweke</b>: WARN | flagged at full length (z = {gz:.2f}) but "
-                f"stationary after discarding the first ~{pct}%. The chain is fine; "
-                f"it was under-warmed.")
+                f"<b>Geweke</b>: PASS | only after discarding the first {pct}% of the "
+                f"draws (z = {gz:.2f} on the full chain). A longer warm-up may be needed.")
         else:  # not_converged
             lines.append(
                 f"<b>Geweke</b>: FAIL | never stationary across the discard sweep "
@@ -1517,15 +1513,17 @@ def _build_reason_text(name: str, rep) -> str:
 
         # --- Heidelberger-Welch ---
         hw = rep.hw_passed.get(name, True)
-        if hw:
-            lines.append("<b>Heidelberger-Welch</b>: PASS | the partial-sum process is "
-                         "consistent with a stationary distribution.")
+        n_disc = rep.hw_n_discarded.get(name)
+        if hw and n_disc:
+            lines.append(f"<b>Heidelberger-Welch</b>: PASS | only after discarding the first "
+                         f"{100 * n_disc / rep.n_samples:.0f}% of the draws. A longer warm-up "
+                         "may be needed.")
+        elif hw:
+            lines.append("<b>Heidelberger-Welch</b>: PASS | the cumulative sum of the draws is "
+                         "consistent with a constant mean.")
         else:
-            n_disc = rep.hw_n_discarded.get(name)
-            disc_s = ("even after discarding up to 50%"
-                      if n_disc is None else f"after discarding {n_disc} samples")
-            lines.append(f"<b>Heidelberger-Welch</b>: FAIL | non-stationary {disc_s} "
-                         "(the whole distribution, not just the mean, is still drifting).")
+            lines.append("<b>Heidelberger-Welch</b>: FAIL | non-stationary even after "
+                         "discarding up to 50% (the mean is still drifting).")
 
         # --- the both-tests rule, stated inline for this parameter ---
         geweke_ok = (gstat != "not_converged")
@@ -1533,7 +1531,7 @@ def _build_reason_text(name: str, rep) -> str:
             lines.append("<em>Both stationarity tests reject → this is a hard FAIL.</em>")
         elif (not geweke_ok) or (not hw):
             lines.append("<em>One stationarity test passes, the other flags → WARN "
-                         "(the tests detect different kinds of drift).</em>")
+                         "(one compares two segments, the other uses the whole chain).</em>")
 
     # --- R-hat (multi-chain only) ---
     rv = rep.rhat_values.get(name)

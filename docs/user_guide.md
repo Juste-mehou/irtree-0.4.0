@@ -499,8 +499,8 @@ report.sampler             # acceptance rate and end of warm-up per block
 | Status | Meaning |
 |---|---|
 | PASS | no sign of a problem |
-| WARN | usable, but check: low effective sample size, large Monte Carlo error, or R-hat above 1.01. With one chain, also a few more iterations to discard, or one failed test |
-| FAIL | R-hat above 1.05, or draws that never change. With one chain, also both stationarity tests failed |
+| WARN | usable, but check: low effective sample size, large Monte Carlo error, or R-hat above 1.01. With one chain, also one stationarity test that fails even without the first half of the draws |
+| FAIL | R-hat above 1.05, or draws that never change. With one chain, also both stationarity tests failing in this way |
 | FIXED | held at a value by the model, such as a trait variance fixed at 1; no diagnostics |
 
 Parameters are flagged when R-hat is above 1.01, the bulk or tail effective
@@ -515,7 +515,14 @@ sample size is below 400, or the Monte Carlo standard error of the mean is above
 | MCSE | how far may the posterior mean be from its exact value, because the run is finite? |
 
 With one chain there is no R-hat, and the Geweke and Heidelberger-Welch tests
-take its place. With several chains these two tests are not computed. The
+take its place. Both look for drift in the mean. When a parameter fails, the test
+is repeated without the first 10% of the draws, then 20%, up to 50%. The discard
+is a diagnosis only: the estimates still use every kept draw, so run again with a
+longer warm-up. A parameter that passes after a discard keeps its status, because
+some fail on the full chain by chance (at least 0.3% for Geweke and 5% for
+Heidelberger-Welch). The console and the report say how many needed a discard: many
+more than that mean that the warm-up was too short. With several chains
+these two tests are not computed. The
 autocorrelations are reported to help explain a low effective sample size and set
 no status. The usual remedy for a flag is a longer run; thinning does not help.
 
