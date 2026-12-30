@@ -6,6 +6,10 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+- User guide, Section 8: what each convergence flag suggests, what to do about it,
+  and how to weigh flags in a model with many parameters.
+
 ### Changed (stationarity tests passed after a discard, one chain)
 - A parameter that passes Geweke only after early draws are discarded is no
   longer a WARN; Heidelberger-Welch already worked this way. A WARN means that

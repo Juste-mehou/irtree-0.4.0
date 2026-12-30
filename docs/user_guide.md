@@ -524,7 +524,30 @@ Heidelberger-Welch). The console and the report say how many needed a discard: m
 more than that mean that the warm-up was too short. With several chains
 these two tests are not computed. The
 autocorrelations are reported to help explain a low effective sample size and set
-no status. The usual remedy for a flag is a longer run; thinning does not help.
+no status.
+
+**What a flag suggests, and what to do**
+
+| Flag | It suggests | What to do |
+|---|---|---|
+| R-hat above 1.01 | the chains mix slowly and do not fully agree yet | run longer |
+| R-hat above 1.05 | the chains have not reached the same distribution | look at the trace plots, then run longer with a longer warm-up; if the chains stay in different places, review the model and the priors |
+| one stationarity test fails (one chain) | the mean may still be drifting | look at the trace plot; run longer, or run several chains |
+| both stationarity tests fail (one chain) | the mean is still drifting | run again with a longer warm-up |
+| low bulk or tail ESS | too few effective draws for the center, or for the limits, of the posterior | run longer; thinning does not help |
+| MCSE above 0.10 posterior SD | the posterior mean is imprecise | run longer |
+| the draws never change | every proposal was rejected, or the starting value cannot be left | do not use the parameter; look at the acceptance rates (`report.sampler`) and review the model and the priors |
+
+A status directs attention; it does not replace judgment:
+
+- With many parameters, a few are flagged by chance. Look at how many are flagged
+  and of which kind (`report.by_kind`) before looking at single ones.
+- What matters is the role of the parameter in your analysis. A low effective
+  sample size for one person's trait has little consequence when the trait
+  correlation is the result you report.
+- Do not interpret a parameter with a FAIL before you know its cause. Start with
+  its trace plot, which `fit.report()` shows next to an explanation of every
+  diagnostic of each flagged parameter.
 
 ### Estimates and draws
 
