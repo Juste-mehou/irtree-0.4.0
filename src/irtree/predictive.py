@@ -45,7 +45,7 @@ biserial             correlation of an item's outcome at a node with the rest
                      score, one per item.  Detects items that discriminate
                      unequally.
 biserial_sd          SD of the biserial correlations over the items of a node.
-odds_ratio           (n11 n00) / (n10 n01) of two items at a node, among the
+odds_ratio           log of (n11 n00) / (n10 n01) of two items at a node, among the
                      persons who reached the node on both.  Detects dependence
                      that the trait does not explain.
 mantel_haenszel      the same odds ratio among persons with a similar rest
@@ -71,18 +71,24 @@ intervals (the same for observed and replicated data).  Persons who reached
 the node on fewer than ``min_items`` other items are left out of the
 statistics that use the rest score.
 
-READING A PPP-VALUE
-===================
-The posterior predictive p-value is the share of replicated datasets whose
-statistic is larger than the observed one, plus half the share where it is
-equal.  Ties occur when the statistic has few possible values.  An observed
-odds ratio of 0 is the lowest possible one, so every replicated value is at
-least as large: counting ties in full would give 1 whatever the model.  Near
-0: the observed value is above what the model produces; near 1: below.  It is
-not the p-value of a test: under a correct model these values gather around 0.5, so an extreme
-value means more than it would in a test.  With many pairs, a few extreme
-values appear by chance.  Patterns (all pairs of one item, a block of items)
-matter more than single values, and no pass or fail label is given.
+READING A CHECK
+===============
+For every element of a statistic the table gives the observed value, the mean
+and the SD of the replicated values, and the difference: replicated mean minus
+observed value.  The difference is the size and the direction of the misfit, in
+the units of the statistic (negative: the data show more than the model
+produces).  The SD says how much the statistic varies from one replicated
+dataset to the next, and so how large a difference has to be to stand out.
+Odds ratios and Mantel-Haenszel statistics are ratios, so they are reported as
+logarithms (0: no association), where a difference and an SD make sense.
+
+The printed summary counts the elements whose difference exceeds 2 and 3 SDs.
+These counts are a guide to where to look, not a test: with many pairs a few
+occur by chance.  Patterns (all pairs of one item, a block of items) matter
+more than single values, and no pass or fail label is given.
+
+``PPMC.replicated(name)`` returns the observed and the replicated values, for
+any other summary.
 
 REFERENCE
 =========
@@ -109,11 +115,14 @@ STATISTICS = ("biserial", "biserial_sd", "odds_ratio", "mantel_haenszel",
 BINS = 5
 MIN_ITEMS = 5
 
-_NOTE = ("PPP: share of replicated datasets whose statistic exceeds the observed "
-         "one (ties count half). Near 0, the observed value is above what the model produces; near 1, "
-         "below. It is not a test: under a correct model the values gather around 0.5, "
-         "and with many items a few extreme values appear by chance. Read patterns, "
-         "not single values.")
+#: Statistics that are ratios: computed as logarithms.
+_LOG = ("odds_ratio", "mantel_haenszel", "odds_ratio_between")
+
+_NOTE = ("difference: replicated mean minus observed value. Negative: the data show more than "
+         "the model produces; positive: less. rep_sd: how much the statistic varies between "
+         "replicated datasets. Odds ratios and Mantel-Haenszel statistics are logarithms. "
+         "A difference beyond 2 or 3 SDs says where to look; it is not a test, and with many "
+         "items a few occur by chance. Read patterns, not single values.")
 
 
 # ===========================================================================
@@ -469,17 +478,25 @@ class _Stat:
     reps:     np.ndarray           # [n, E]
     builtin:  bool = True
 
-    def ppp(self) -> np.ndarray:
-        """Share of replicated values above the observed one, ties counted half."""
-        valid = np.isfinite(self.reps)
-        n_valid = valid.sum(axis=0)
+    def moments(self):
+        """Mean and SD of the replicated values, [E] each.  NaN where the
+        observed value, or more than half of the replications, are undefined."""
+        reps = np.where(np.isfinite(self.reps), self.reps, np.nan)
+        ok = (np.isfinite(self.observed)
+              & (np.isfinite(reps).sum(axis=0) >= max(2, 0.5 * reps.shape[0])))
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN columns
+            mean, sd = np.nanmean(reps, axis=0), np.nanstd(reps, axis=0, ddof=1)
+        return np.where(ok, mean, np.nan), np.where(ok, sd, np.nan)
+
+    def in_sd(self) -> np.ndarray:
+        """Replicated mean minus observed value, in SDs of the replicated values."""
+        mean, sd = self.moments()
+        diff = mean - self.observed
         with np.errstate(invalid="ignore", divide="ignore"):
-            above = ((self.reps > self.observed[None, :]) & valid).sum(axis=0)
-            equal = ((self.reps == self.observed[None, :]) & valid).sum(axis=0)
-            p = (above + 0.5 * equal) / n_valid
-        # needs the observed value and at least half of the replications
-        return np.where(np.isfinite(self.observed) & (n_valid >= 0.5 * self.reps.shape[0]),
-                        p, np.nan)
+            z = diff / sd
+        # replications that never vary: 0 when they equal the observed value
+        return np.where((sd == 0) & np.isclose(diff, 0.0), 0.0, z)
 
 
 @dataclass
@@ -487,9 +504,9 @@ class PPMC:
     """Posterior predictive checks of a fitted model.  Returned by ``fit.ppmc()``.
 
     ``print(check)`` shows what stands out, statistic by statistic and node by
-    node.  ``check.table(name)`` returns the observed value, the replicated
-    median and 90% interval, and the PPP-value of every element of a
-    statistic; ``check.plot(name)`` draws them.
+    node.  ``check.table(name)`` returns, for every element of a statistic, the
+    observed value, the mean and SD of the replicated values and the difference;
+    ``check.plot(name)`` draws them; ``check.replicated(name)`` returns the values.
 
     Attributes
     ----------
@@ -526,18 +543,22 @@ class PPMC:
     def table(self, name: str, node: int | None = None):
         """One row per element of the statistic ``name``.
 
-        Columns: the element's labels (node, item, ...), ``observed``, the
-        replicated ``rep_median`` and 90% interval (``rep_lo``, ``rep_hi``),
-        and ``ppp``.  ``node`` (1-based) keeps the rows of one node; for
+        Columns: the element's labels (node, item, ...), ``observed``, the mean
+        and SD of the replicated values (``rep_mean``, ``rep_sd``),
+        ``difference`` (``rep_mean`` minus ``observed``) and the 90% interval of
+        the replicated values (``rep_lo``, ``rep_hi``).  Odds ratios and
+        Mantel-Haenszel statistics are logarithms.  ``node`` (1-based) keeps the rows of one node; for
         ``odds_ratio_between`` it keeps the pairs that involve the node.
         """
         import pandas as pd
         st = self._get(name)
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN columns
-            lo, med, hi = np.nanquantile(st.reps, [0.05, 0.5, 0.95], axis=0)
-        df = pd.DataFrame({**st.labels, "observed": st.observed, "rep_median": med,
-                           "rep_lo": lo, "rep_hi": hi, "ppp": st.ppp()})
+            lo, hi = np.nanquantile(st.reps, [0.05, 0.95], axis=0)
+        mean, sd = st.moments()
+        df = pd.DataFrame({**st.labels, "observed": st.observed, "rep_mean": mean,
+                           "rep_sd": sd, "difference": mean - st.observed,
+                           "rep_lo": lo, "rep_hi": hi})
         if node is not None:
             cols = [c for c in ("node", "node_a", "node_b") if c in df.columns]
             if not cols:
@@ -549,20 +570,30 @@ class PPMC:
         df.attrs["note"] = _NOTE
         return df
 
+    def replicated(self, name: str):
+        """The values behind a statistic: ``(observed, replicated)``.
+
+        ``observed`` holds one value per element, in the order of
+        ``table(name)``; ``replicated`` is datasets by elements.  Values that
+        a dataset does not define are NaN.
+        """
+        st = self._get(name)
+        return st.observed.copy(), st.reps.copy()
+
     # ------------------------------------------------------------------
     def _extreme(self, st: _Stat):
-        p = st.ppp()
-        ok = np.isfinite(p)
-        return p, ok, ok & ((p < 0.05) | (p > 0.95)), ok & ((p < 0.01) | (p > 0.99))
+        z = st.in_sd()
+        ok = ~np.isnan(z)
+        return z, ok, ok & (np.abs(z) > 2), ok & (np.abs(z) > 3)
 
     def summary(self) -> str:
         """What stands out, as text (what ``print(check)`` shows)."""
         lines = [f"Posterior predictive checks: {self.n:,} replicated datasets with new "
                  f"traits; {self.n_persons:,} persons, {self.n_items} items", ""]
-        head = f"{'statistic':<22}{'node':<24}{'elements':>9}{'PPP <.05 or >.95':>18}{'<.01 or >.99':>14}"
+        head = f"{'statistic':<22}{'node':<24}{'elements':>9}{'beyond 2 SD':>14}{'beyond 3 SD':>14}"
         rows = []
         for name, st in self.stats.items():
-            p, ok, e05, e01 = self._extreme(st)
+            z, ok, e2, e3 = self._extreme(st)
             if "node" in st.labels:
                 groups = [(self._node_label(int(r)), st.labels["node"] == r)
                           for r in np.unique(st.labels["node"])]
@@ -572,10 +603,10 @@ class PPMC:
                 groups = [(f"{a} with {b}", (st.labels["node_a"] == a) & (st.labels["node_b"] == b))
                           for a, b in pairs]
             else:
-                groups = [("", np.ones(len(p), dtype=bool))]
+                groups = [("", np.ones(len(z), dtype=bool))]
             for label, g in groups:
                 rows.append(f"{name:<22}{label[:23]:<24}{int((ok & g).sum()):>9}"
-                            f"{int((e05 & g).sum()):>18}{int((e01 & g).sum()):>14}")
+                            f"{int((e2 & g).sum()):>14}{int((e3 & g).sum()):>14}")
         lines += [head] + rows + [""]
 
         # single-number statistics are worth printing in full
@@ -586,20 +617,21 @@ class PPMC:
                     what = (f"node {self._node_label(int(row['node']))}" if "node" in df.columns
                             else f"category {row['category']}")
                     lines.append(
-                        f"{name}, {what}: observed {row['observed']:.3g}, replicated "
-                        f"{row['rep_lo']:.3g} to {row['rep_hi']:.3g}, PPP {row['ppp']:.3f}")
+                        f"{name}, {what}: observed {row['observed']:.3g}, replicated mean "
+                        f"{row['rep_mean']:.3g} (SD {row['rep_sd']:.3g}), difference "
+                        f"{row['difference']:.3g}")
         # items that come back in many extreme pairs point to a cause
         for name in ("mantel_haenszel", "odds_ratio"):
             if name not in self.stats:
                 continue
             st = self.stats[name]
-            p, ok, _e05, e01 = self._extreme(st)
+            z, ok, _e2, e3 = self._extreme(st)
             for r in np.unique(st.labels["node"]):
-                g = e01 & (st.labels["node"] == r)
+                g = e3 & (st.labels["node"] == r)
                 if not g.any():
                     continue
                 items = np.concatenate([st.labels["item_a"][g], st.labels["item_b"][g]])
-                above = np.concatenate([p[g] < 0.5, p[g] < 0.5])
+                above = np.concatenate([z[g] < 0, z[g] < 0])
                 uniq, counts = np.unique(items, return_counts=True)
                 top = [t for t in np.argsort(-counts)[:3] if counts[t] >= 2]
                 if not top:                       # no item comes back: no pattern
@@ -609,7 +641,7 @@ class PPMC:
                     f"{'mostly above' if above[items == uniq[t]].mean() >= 0.5 else 'mostly below'})"
                     for t in top)
                 lines.append(f"{name}, node {self._node_label(int(r))}: items most often in "
-                             f"pairs with PPP <.01 or >.99: {desc}")
+                             f"pairs beyond 3 SD: {desc}")
         if lines[-1] != "":
             lines.append("")
         for msg in self.not_checked:
@@ -625,10 +657,10 @@ class PPMC:
         """Observed values against the replicated ones.
 
         * one value per item (``biserial``, a custom statistic): the observed
-          value as a point on the replicated median and 90% interval;
+          value as a point on the replicated mean and 90% interval;
         * item pairs (``odds_ratio``, ``mantel_haenszel``,
-          ``odds_ratio_between``): the PPP-value of every pair as a matrix,
-          so that blocks of items stand out;
+          ``odds_ratio_between``): the difference of every pair, in SDs of
+          the replicated values, as a matrix, so that blocks of items stand out;
         * ``category_counts``: the observed counts on the replicated band;
         * one value (``biserial_sd``, ``category_counts_chisq``): the
           replicated distribution with the observed value marked.
@@ -760,6 +792,11 @@ def ppmc(fit, n: int = 1000, statistics=None, statistic=None, seed: int | None =
             y = np.where(cat < 0, np.nan, cat.astype(float) + start)
             for key, fn in custom.items():
                 out[key] = np.atleast_1d(np.asarray(fn(y), dtype=float)).ravel()
+        for key in _LOG:
+            if key in out:                        # undefined when a ratio is 0
+                with np.errstate(divide="ignore"):
+                    lg = np.log(out[key])
+                out[key] = np.where(np.isfinite(lg), lg, np.nan)
         return out
 
     # ---- observed, then replicated ----------------------------------------

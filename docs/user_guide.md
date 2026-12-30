@@ -683,7 +683,7 @@ Sinharay, Johnson & Stern, 2006).
 ```python
 check = fit.ppmc()                            # 1,000 simulated datasets, all statistics
 print(check)                                  # what stands out, by statistic and node
-check.table("mantel_haenszel", node=2)        # observed, replicated interval, PPP-value
+check.table("mantel_haenszel", node=2)        # observed, replicated mean and SD, difference
 check.plot("mantel_haenszel", node=2)         # a matplotlib figure
 ```
 
@@ -704,13 +704,18 @@ it, so it looks fine under any model.
 
 How to read it:
 
-* The table gives, for each item or pair, the observed value, the median and
-  90% interval of the simulated values, and the PPP-value: the share of
-  simulated datasets whose value is larger than the observed one (ties count half). Near 0, the
-  observed value is above what the model produces; near 1, below.
-* A PPP-value is not the p-value of a test. Under a correct model the values
-  gather around 0.5, so an extreme value means more than it would in a test.
-  With many pairs, a few extreme values still appear by chance.
+* The table gives, for each item or pair, the observed value, the mean and SD of
+  the simulated values (`rep_mean`, `rep_sd`), their 90% interval, and the
+  `difference`: the simulated mean minus the observed value. A negative difference
+  means that the data show more than the model produces; a positive one, less.
+* Read the two numbers together. The difference is the size of the misfit, in the
+  units of the statistic; whether it matters depends on your use of the model. The
+  SD is how much the statistic varies from one simulated dataset to the next. A
+  difference that is small next to the SD is what chance alone produces.
+* The odds ratios and Mantel-Haenszel statistics are given as logarithms, where 0
+  means no association.
+* `print(check)` counts the differences beyond 2 and 3 SDs. This says where to
+  look; it is not a test, and with many pairs a few occur by chance.
 * Read patterns, not single values: all the pairs of one item, or a block of
   items that go together more than the model allows. The matrix drawn by
   `plot()` shows such blocks. No pass or fail label is given.
@@ -726,6 +731,14 @@ statistics that use it.
 **Nodes with more than two outcomes** are simulated, and `category_counts`
 covers them, but the biserial, odds ratio and Mantel-Haenszel statistics need
 two outcomes. `print(check)` lists the nodes left out.
+
+**Other summaries.** `check.replicated(name)` returns the observed and the
+simulated values, from which any other summary can be computed:
+
+```python
+observed, simulated = check.replicated("biserial_sd")     # (elements,), (datasets, elements)
+(simulated > observed).mean(axis=0)                       # e.g. a posterior predictive p-value
+```
 
 **Your own statistic** is a function of one dataset. It is applied to the real
 data and to every simulated dataset:

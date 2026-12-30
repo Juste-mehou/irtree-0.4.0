@@ -1536,7 +1536,7 @@ this package's extension to trees.
 | Function | Purpose |
 |----|----|
 | `simulate(fit, n=1000, seed=1)` | Replicated datasets, one per posterior draw (`Simulations`: `sims[j]`, `.array`, `.frame()`, `.node(r)`, `.observed`) |
-| `ppmc(fit, n=1000, statistics=None, statistic=None, seed=1, bins=5, min_items=5, sims=None)` | The checks (`PPMC`: `summary()`, `table(name, node=)`, `plot(name, node=)`) |
+| `ppmc(fit, n=1000, statistics=None, statistic=None, seed=1, bins=5, min_items=5, sims=None)` | The checks (`PPMC`: `summary()`, `table(name, node=)`, `plot(name, node=)`, `replicated(name)`) |
 
 **A replicated dataset.** The shared parameters ψ of one draw (the draws
 evenly spaced over the chains); a new trait vector for every person from
@@ -1567,10 +1567,16 @@ fewer than `min_items` other reached items are left out. In simulations with
 detected it less often when half of the responses did not reach the node;
 5 is the default.
 
-**PPP-value.** The share of replicated datasets whose statistic is larger than
-the observed one, plus half the share where it is equal, among the replications where it is defined; missing when
-it is undefined for the observed data or for more than half of the
-replications. No pass or fail label is given.
+**Difference and SD.** The mean of the replicated values minus the observed one,
+in the units of the statistic, and the SD of the replicated values, over the
+replications where the statistic is defined; missing when it is undefined for the
+observed data or for more than half of the replications. Odds ratios and
+Mantel-Haenszel statistics are logarithms, because ratios are skewed; a ratio of 0
+is treated as undefined, like one with a zero denominator. The summary counts the
+differences beyond 2 and 3 SDs. There is no posterior predictive p-value: with
+large samples it reaches 0 or 1 for differences that do not matter, and it does
+not show their size. `check.replicated(name)` returns the values for users who
+want one. No pass or fail label is given.
 
 Tests (`tests/test_ppmc.py`): the simulator against the harness simulator;
 each statistic against a direct loop; and data with a known defect (none,
