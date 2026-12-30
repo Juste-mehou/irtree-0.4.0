@@ -130,16 +130,33 @@ def test_one_chain_uses_both_tests_and_the_chosen_level(capsys):
     assert strict.geweke_status["b_1_1"] != "converged"
 
 
-def test_heidelberger_welch_pass_after_a_discard_is_reported(capsys):
+def test_a_pass_after_a_discard_is_reported_and_sets_no_status(capsys):
     X = np.stack([_ar1(3000, 1, 0.3, 11), _ar1(3000, 1, 0.3, 9)], axis=2)
     X[:450, 0, 1] += 2                                        # a late warm-up: first 15%
     rep = _report(X, ["b_1_1", "b_1_2"])
     assert rep.hw_n_discarded == {"b_1_1": 0, "b_1_2": 600}
     dg.console_summary(rep)
     out = capsys.readouterr().out
-    assert "1 of 2 passed only after discarding early draws (up to 20%)  [b_1_2]" in out
-    assert "only after discarding the first 20%" in _build_reason_text("b_1_2", rep)
+    assert rep.geweke_status["b_1_2"] == "converged_after_burnin"
+    # the shift also lowers the ESS and raises the MCSE, the only reasons left
+    assert rep.status == {"b_1_1": "PASS", "b_1_2": "WARN"}
+    reason = rep.flagged["reason"].iloc[0]
+    assert "ESS" in reason and "Geweke" not in reason and "Heidelberger" not in reason
+    for text in (out, _convergence_html(rep)):
+        for test in ("Geweke", "Heidelberger-Welch"):
+            assert f"{test}: 1 of 2 parameters passed only after early draws" in text
+    assert _build_reason_text("b_1_2", rep).count("only after discarding the first") == 2
     assert "only after" not in _build_reason_text("b_1_1", rep)
+
+
+def test_status_from_the_two_stationarity_tests():
+    ok = dict(rhat_val=None, ess_b=1000, ess_t=1000, mcse_sd=0.01)
+    for geweke, hw, status in (("converged", True, "PASS"),
+                               ("converged_after_burnin", True, "PASS"),
+                               ("converged_after_burnin", False, "WARN"),
+                               ("not_converged", True, "WARN"),
+                               ("not_converged", False, "FAIL")):
+        assert dg._classify_param(**ok, geweke_status=geweke, hw_passed_v=hw) == status
 
 
 def test_heidelberger_welch_tests_the_mean_only():

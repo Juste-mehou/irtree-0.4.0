@@ -514,10 +514,10 @@ def _geweke_sweep_cols(X: np.ndarray, alpha: float = 0.003, first: float = 0.1,
 STATUS_LEGEND_LINES = (
     "PASS: no sign of a problem.",
     "WARN (usable, but check): low ESS, high MCSE or R-hat slightly > 1. With one "
-    "chain, also: a burn-in is recommended, or one of the two stationarity tests "
-    "(Geweke, Heidelberger-Welch) fails.",
+    "chain, also: one of the two stationarity tests (Geweke, Heidelberger-Welch) "
+    "fails even after the first half of the draws is discarded.",
     "FAIL (did not converge): R-hat exceeds its hard threshold, or the draws never "
-    "change. With one chain, also: both stationarity tests fail.",
+    "change. With one chain, also: both stationarity tests fail in this way.",
     "FIXED: held at a value by the model, not estimated; no diagnostics.",
 )
 
@@ -939,8 +939,8 @@ class DiagnosticReport:
     hw_n_discarded : dict[str, int or None]
         Number of leading observations discarded before the H-W test passed.
         0 = passed immediately; None = never passed.  A pass after a discard
-        is reported but sets no status: at HW_ALPHA, at least 5% of the
-        parameters of a stationary chain fail the first test by chance.
+        is reported but sets no status, as for Geweke: at HW_ALPHA, at least 5%
+        of the parameters of a stationary chain fail the first test by chance.
     geweke_status : dict[str, str]
         Progressive-discard Geweke result per parameter (geweke_sweep):
         'converged', 'converged_after_burnin' or 'not_converged'.
@@ -950,7 +950,7 @@ class DiagnosticReport:
     n_pass, n_warn, n_fail, n_fixed : int
         Number of parameters with each status.
     n_needs_burnin : int
-        Parameters whose Geweke flag clears after a burn-in.
+        Parameters that pass Geweke only after a discard (reported, no status).
     n_not_converged : int
         Parameters still flagged after the maximum discard.
     recommended_burnin : float
@@ -1067,9 +1067,7 @@ class DiagnosticReport:
         if self.n_chains > 1:
             return "; ".join(out)
         gs = row["geweke_status"]
-        if gs == "converged_after_burnin":
-            out.append(f"Geweke: discard first {100 * (row['geweke_burnin'] or 0):.0f}%")
-        elif gs == "not_converged":
+        if gs == "not_converged":
             out.append("Geweke: not stationary")
         if not row["hw_passed"]:
             out.append("Heidelberger-Welch failed")
@@ -1223,12 +1221,13 @@ def _classify_param(
     """Return 'PASS', 'WARN', or 'FAIL' for one estimated parameter.
 
     FAIL: the draws never change (no ESS exists), R-hat above RHAT_FAIL or, with
-    one chain, both stationarity tests failed.  Geweke compares the means of two
-    segments and Heidelberger-Welch the whole path, so a parameter that passes
-    one of them is a WARN.
+    one chain, both stationarity tests failed even after the largest discard.
+    Geweke compares the means of two segments and Heidelberger-Welch the whole
+    path, so a parameter that passes one of them is a WARN.
 
     WARN: R-hat above RHAT_WARN, bulk or tail ESS below ESS_WARN, MCSE/SD above
-    MCSE_SD_WARN or, with one chain, one failed test or a recommended burn-in.
+    MCSE_SD_WARN or, with one chain, one such failed test.  A test passed only
+    after a discard sets no status; console_summary() and the report count these.
 
     ``geweke_status`` and ``hw_passed_v`` are None with several chains, where
     split R-hat replaces both tests.
@@ -1242,7 +1241,7 @@ def _classify_param(
     if geweke_fail and hw_fail:
         return "FAIL"
 
-    if geweke_fail or hw_fail or geweke_status == "converged_after_burnin":
+    if geweke_fail or hw_fail:
         return "WARN"
     if rhat_val is not None and rhat_val > RHAT_WARN:
         return "WARN"
@@ -1383,8 +1382,8 @@ def convergence_report(
     n_fail  = statuses.count("FAIL")
     n_fixed = statuses.count("FIXED")
 
-    # Post-sweep breakdown of stationarity: how many flags are just under-warmup
-    # (remediable) vs genuinely unresolved.
+    # Geweke after the sweep: passed only after a discard (reported, no status)
+    # or never passed.
     n_needs_burnin = sum(1 for v in geweke_status_d.values()
                          if v == "converged_after_burnin")
     n_not_converged = sum(1 for v in geweke_status_d.values()
@@ -1447,6 +1446,29 @@ def convergence_report(
     )
 
 
+def late_passes(report: DiagnosticReport) -> list[str]:
+    """One sentence per stationarity test that some parameters passed only after
+    early draws were discarded (one chain; empty otherwise).
+
+    These parameters keep their status: a few fail on the full chain by chance.
+    Many of them, or a large discard, point to a warm-up that was too short.
+    """
+    out = []
+    for test, frac, alpha in (
+        ("Geweke", report.geweke_burnin, report.geweke_alpha),
+        ("Heidelberger-Welch", {n: None if d is None else d / report.n_samples
+                                for n, d in report.hw_n_discarded.items()}, HW_ALPHA),
+    ):
+        late = [n for n in report.param_names if (frac.get(n) or 0) > 0]
+        if late:
+            out.append(
+                f"{test}: {len(late)} of {len(frac)} parameters passed only after early "
+                f"draws were discarded (up to {100 * max(frac[n] for n in late):.0f}%)  "
+                f"[{', '.join(late[:5])}{'...' if len(late) > 5 else ''}]. At least "
+                f"{100 * alpha:g}% do by chance; many more mean the warm-up was too short.")
+    return out
+
+
 # ===========================================================================
 # Layer 1: console_summary
 # ===========================================================================
@@ -1477,10 +1499,6 @@ def console_summary(report: DiagnosticReport) -> None:
     print(f"   parameters: {report.n_pass} PASS · {report.n_warn} WARN · "
           f"{report.n_fail} FAIL   (of {n_tot}"
           + (f"; {report.n_fixed} more fixed by the model)" if report.n_fixed else ")"))
-    if report.n_needs_burnin:
-        pct = int(round(100 * report.recommended_burnin))
-        print(f"   {report.n_needs_burnin} flagged only for under-warmup — "
-              f"resolve by discarding the first ~{pct}% (recommended_burnin).")
     if report.n_not_converged:
         print(f"   {report.n_not_converged} parameter(s) did NOT converge even "
               f"after discarding — inspect these.")
@@ -1503,23 +1521,11 @@ def console_summary(report: DiagnosticReport) -> None:
         print("⚠  Single chain — R-hat unavailable. "
               "Stationarity via Geweke + Heidelberger-Welch.")
 
-        # Stationarity (Geweke, three-way sweep): separate "needs burn-in"
-        # (remediable, WARN) from "never converges" (FAIL). Reported apart from
-        # H-W so the user sees which test flagged and can judge disagreement.
-        gew_burnin = [n for n in report.param_names
-                      if report.geweke_status.get(n) == "converged_after_burnin"]
+        # The tests are reported apart, so the user sees which one failed.
         gew_noconv = [n for n in report.param_names
                       if report.geweke_status.get(n) == "not_converged"]
-        if gew_noconv:
-            detail = (f"{len(gew_noconv)} never converged "
-                      f"[{', '.join(gew_noconv[:5])}{'...' if len(gew_noconv) > 5 else ''}]"
-                      f"; {len(gew_burnin)} more need burn-in")
-        elif gew_burnin:
-            detail = (f"{len(gew_burnin)} need burn-in "
-                      f"[{', '.join(gew_burnin[:5])}{'...' if len(gew_burnin) > 5 else ''}]")
-        else:
-            detail = None
-        _print_line("Stationarity", "Geweke", len(gew_noconv) == 0, detail)
+        _print_line("Stationarity", "Geweke", not gew_noconv,
+                    f"{len(gew_noconv)} parameters failed  {_some(gew_noconv)}")
 
         # Stationarity (Heidelberger-Welch — primary for single chain)
         hw_fail = [n for n in report.param_names
@@ -1531,13 +1537,8 @@ def console_summary(report: DiagnosticReport) -> None:
             f"[{', '.join(hw_fail[:5])}{'...' if len(hw_fail) > 5 else ''}]"
             if hw_fail else None,
         )
-        hw_late = [n for n in report.param_names
-                   if (report.hw_n_discarded.get(n) or 0) > 0]
-        if hw_late:
-            pct = 100 * max(report.hw_n_discarded[n] for n in hw_late) / report.n_samples
-            print(f"⚠ Stationarity (H-W   ):   {len(hw_late)} of {len(report.hw_passed)} "
-                  f"passed only after discarding early draws (up to {pct:.0f}%)  "
-                  f"{_some(hw_late)}; at least {HW_ALPHA:.0%} are expected by chance")
+        for line in late_passes(report):
+            print(f"⚠ {line}")
 
     else:
         # Convergence (R-hat)
