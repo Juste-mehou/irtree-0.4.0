@@ -129,7 +129,13 @@ def _column_stats(M, observed) -> tuple[np.ndarray, np.ndarray]:
 def spread_starts(params, data, node_models, priors, constraints, dim_to_nodes,
                   cov_index, rng) -> dict:
     """Move the starting values of ``_init_params`` at random, in place."""
-    from irtree.mcmc_sampler import NodeBParams, _b_mean_hyper, _b_slot, _theta_corr_blocks
+    from irtree.mcmc_sampler import (
+        NodeBParams,
+        _b_mean_hyper,
+        _b_slot,
+        _b_var_hyper,
+        _theta_corr_blocks,
+    )
 
     P, I, R, D = data.n_persons, data.n_items, data.n_nodes, len(dim_to_nodes)
     node_to_dim = {r: d for d, nodes in enumerate(dim_to_nodes) for r in nodes}
@@ -206,8 +212,9 @@ def spread_starts(params, data, node_models, priors, constraints, dim_to_nodes,
         for which, hyper in _b_mean_hyper(priors, node_models, grp[0]).items():
             if hyper is not None:
                 params["b.mean"][g][which] = float(np.mean(_b_slot(params["b"][g], which)))
-        if isinstance(getattr(priors.resolve("b", grp[0]), "variance", None), InvGammaPrior):
-            params["b.variance"][g] = _variance(rng)
+        for which, hyper in _b_var_hyper(priors, node_models, grp[0]).items():
+            if hyper is not None:
+                params["b.variance"][g][which] = _variance(rng)
     _spread_group_correlation(params, "b", constraints.b_corr_groups_for(R), priors, rng)
 
     # --- discriminations ---
@@ -265,7 +272,6 @@ def _spread_group_correlation(params, name, groups, priors, rng) -> None:
             params[f"{name}.corr_matrix"][k] = S * f
             if name == "b":
                 for g, x in zip(cg, v, strict=True):
-                    if isinstance(params["b.variance"][g], float):
-                        params["b.variance"][g] = float(x)
+                    params["b.variance"][g]["b"] = float(x)
         else:
             params[f"{name}.corr_matrix"][k] = _correlation(len(cg), spec, rng)
