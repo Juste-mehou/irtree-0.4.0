@@ -33,7 +33,8 @@ handled in one place.
    correlated dimensions).  Every node redraws U and Z in step 1.
 1. Node loop (one node at a time)
      binary probit, first: the item step with Z (and U) integrated out
-                     (_mh_items_collapsed) on the node's own a, b, c; then
+                     (_mh_items_collapsed) on a, b, c; nodes that share one of
+                     them move together, at the first of these nodes; then
      binary probit   sample_Z -> gibbs_b (unless b is shared/correlated/logit)
                      -> a: gibbs_a (bounded prior) or _mh_discrimination
                         (LogNormal), unless a is shared or correlated
@@ -185,6 +186,7 @@ import dataclasses
 import math
 import warnings
 from dataclasses import dataclass, field
+from typing import NamedTuple
 
 import numpy as np
 from scipy.special import expit, log_expit, log_ndtr
@@ -1656,11 +1658,21 @@ def _guessing_mixture(ones, lp, log_c, log_1mc):
     return loglik, np.where(ones, np.exp(log_1mc + lp - loglik), 1.0)
 
 
-def _mh_items_collapsed(
-    y, row_idx, col_idx, theta, offset, a, b, c, *,
-    a_prior, b_mean, b_var, c_prior, free_a, rng,
-):
-    """Metropolis-Hastings step on the item parameters of a binary probit node,
+class _ItemCells(NamedTuple):
+    """The responses of one node in the item step, and where its parameters
+    stand among those that move."""
+    y:       np.ndarray                  # [P, I] of 0/1, read on the listed cells only
+    row_idx: np.ndarray                  # the observed cells of the node
+    col_idx: np.ndarray
+    theta:   np.ndarray                  # [P]
+    offset:  np.ndarray | None           # [P, I], the raw covariate linear predictor
+    a:       int | np.ndarray | None     # position of its slopes; slopes [I] held fixed; None for 1
+    b:       int                         # position of its locations
+    c:       int | None                  # position of its guessing parameters; None without
+
+
+def _mh_items_collapsed(nodes, a, b, c, *, a_prior, b_prior, c_prior, a_cross=(), b_cross=(), rng):
+    """Metropolis-Hastings step on the item parameters of binary probit nodes,
     with the latent responses (and the 3PL guessing indicators) integrated out.
 
     Given the latent Z, one response carries one unit of information about
@@ -1669,130 +1681,156 @@ def _mh_items_collapsed(
     moves as if it had the first amount, so steep and extreme items mix very
     slowly.  This step targets p(q | theta, y) directly, with
     q = (log a, b, logit c) per item, restricted to the free entries (b alone
-    at a Rasch or common-slope node).  The caller must redraw U and Z right
-    after it, before anything else reads them: the two together are then a
-    valid joint update of (q, U, Z).
+    at a Rasch or common-slope node).  Nodes that share slopes, locations or
+    guessing parameters move in one step: q then holds each distinct parameter
+    once, and the log-likelihoods of the nodes add up.  The caller must redraw
+    U and Z of these nodes before anything reads them: together the two are
+    then a valid joint update of (q, U, Z).
 
     The proposal is one Newton step on log p(q | theta, y) plus multivariate-t
     noise with the matching scale, so there is nothing to tune.  The curvature
-    uses the observed information in eta (between 0 and 1 per response).  At a
-    3PL node it can fail to be positive definite, and the complete-data
+    uses the observed information in eta (between 0 and 1 per response).  With
+    guessing it can fail to be positive definite, and the complete-data
     information is used instead.  Both depend on the current state only, and
     the Hastings ratio accounts for them.  Items are independent given theta,
     so each is accepted on its own.
 
     Parameters
     ----------
-    y        : ndarray [P, I] of 0/1 responses (read on the listed cells only)
-    row_idx, col_idx : the observed cells of the node
-    theta    : ndarray [P]
-    offset   : ndarray [P, I] or None, the raw covariate linear predictor
-    a        : ndarray [I] or None (Rasch: slope 1)
-    b        : ndarray [I]
-    c        : ndarray [I] or None (no guessing)
-    a_prior  : the prior of a with its current variance; read when free_a
-    b_mean, b_var : current Normal prior of b
-    c_prior  : Beta prior of c; read when c is given
-    free_a   : False to hold a fixed (Rasch, common slope)
+    nodes    : list of _ItemCells
+    a, b, c  : lists of [I] arrays, the distinct free slopes, the locations and
+        the guessing parameters of the nodes
+    a_prior  : per entry of a, (lognormal, mean, variance, lower, upper); the
+        bounds may be None
+    b_prior  : per entry of b, (mean, variance) of its Normal prior
+    c_prior  : per entry of c, (alpha, beta) of its Beta prior
+    a_cross, b_cross : (j, k, precision) for each pair of entries that are
+        correlated a priori.  The means and variances are then those given all
+        other entries (1 / variance is the diagonal of the prior precision),
+        and the prior gains -precision (x_j - mean_j) (x_k - mean_k).
+        Means may be [I] arrays (a prior given the item's values elsewhere).
 
     Returns
     -------
-    a, b, c, accepted : new values (a and c stay None when given as None) and
-        a boolean [I] array
+    a, b, c, accepted : new lists, and a boolean [I] array
     """
-    I = len(b)
+    I = len(b[0])
     df = _ITEM_STEP_DF
-    free = [k for k, use in enumerate((free_a, True, c is not None)) if use]
-    a0 = np.ones(I) if a is None else np.asarray(a, dtype=np.float64)
-    b0 = np.asarray(b, dtype=np.float64)
+    n_a, n_b, n_c = len(a), len(b), len(c)
+    K = n_a + n_b + n_c
+    a0 = [np.asarray(x, dtype=np.float64) for x in a]
+    b0 = [np.asarray(x, dtype=np.float64) for x in b]
 
-    th = theta[row_idx]
-    off = 0.0 if offset is None else offset[row_idx, col_idx]
-    ones = y[row_idx, col_idx] == 1
-    s = np.where(ones, 1.0, -1.0)
-    n = np.bincount(col_idx, minlength=I).astype(np.float64)
+    cells = []
+    count = np.zeros((n_c, I))                             # responses behind each c
+    for v in nodes:
+        ones = v.y[v.row_idx, v.col_idx] == 1
+        cells.append((v, v.theta[v.row_idx], 0.0 if v.offset is None else v.offset[v.row_idx, v.col_idx],
+                      ones, np.where(ones, 1.0, -1.0)))
+        if v.c is not None:
+            count[v.c] += np.bincount(v.col_idx, minlength=I)
 
-    def total(v):
-        return np.bincount(col_idx, weights=v, minlength=I)
-
-    lognormal = free_a and isinstance(a_prior, LogNormalPrior)
-    if free_a:
-        mu_a = float(getattr(a_prior, "mean", 1.0))
-        var_a = float(getattr(a_prior, "variance", 0.5))
-        lo_a = getattr(a_prior, "lower", None)
-        hi_a = getattr(a_prior, "upper", None)
-    if c is not None:
-        al = float(getattr(c_prior, "alpha", 5.0))
-        be = float(getattr(c_prior, "beta", 17.0))
-
-    def geometry(a_, b_, gam_):
+    def geometry(q):
         """Log target, Newton mean and Cholesky factor of the curvature at q."""
-        e = a_[col_idx] * (th - b_[col_idx] + off)
-        lp, lam, K = _probit_sign_terms(s * e)
-        g = np.zeros((I, 3))
-        H = np.zeros((I, 3, 3))
-        if c is None:
-            loglik, w, E, X = lp, 1.0, K, None
-        else:
-            l0, l1 = log_expit(gam_), log_expit(-gam_)     # log c, log(1 - c)
-            loglik, w = _guessing_mixture(ones, lp, l0[col_idx], l1[col_idx])
-            missing = np.where(ones, w * (1.0 - w), 0.0)
-            E, X = K * w - missing * lam * lam, missing * lam
-        score = s * lam * w                                # d loglik / d eta
-        lt = total(loglik)
-        g[:, 0] = total(score * e)
-        g[:, 1] = -a_ * total(score)
+        lt = np.zeros(I)
+        g = np.zeros((I, K))
+        H = np.zeros((I, K, K))
+        full = np.zeros((I, K, K)) if n_c else None        # complete data: PD
+        lost = np.zeros((n_c, I))
+        for v, th, off, ones, s in cells:
+            col_idx, ja, jb = v.col_idx, v.a, n_a + v.b
+            free_a = isinstance(ja, int)
+            a_ = np.exp(q[:, ja]) if free_a else np.ones(I) if ja is None else ja
+            e = a_[col_idx] * (th - q[:, jb][col_idx] + off)
 
-        def fill(M, W):
-            M[:, 0, 0] = total(W * e * e)
-            M[:, 0, 1] = M[:, 1, 0] = -a_ * total(W * e)
-            M[:, 1, 1] = a_ * a_ * total(W)
+            def total(x, col_idx=col_idx):
+                return np.bincount(col_idx, weights=x, minlength=I)
 
-        fill(H, E)
-        prior = np.zeros((I, 3))                           # prior curvature
-        if free_a:
-            if lognormal:                  # LogNormal(mu, var): Normal in log a
+            def fill(M, W, e=e, a_=a_, total=total, free_a=free_a, ja=ja, jb=jb):
+                if free_a:
+                    M[:, ja, ja] += total(W * e * e)
+                    both = -a_ * total(W * e)
+                    M[:, ja, jb] += both
+                    M[:, jb, ja] += both
+                M[:, jb, jb] += a_ * a_ * total(W)
+
+            lp, lam, info = _probit_sign_terms(s * e)
+            if v.c is None:
+                loglik, w, E = lp, 1.0, info
+            else:
+                jc = n_a + n_b + v.c
+                l0, l1 = log_expit(q[:, jc]), log_expit(-q[:, jc])     # log c, log(1 - c)
+                loglik, w = _guessing_mixture(ones, lp, l0[col_idx], l1[col_idx])
+                missing = np.where(ones, w * (1.0 - w), 0.0)
+                E, X = info * w - missing * lam * lam, missing * lam
+                lost[v.c] += total(missing)
+                g[:, jc] += total(np.where(ones, 1.0 - w, 0.0))
+                if free_a:
+                    both = total(X * e)
+                    H[:, ja, jc] += both
+                    H[:, jc, ja] += both
+                both = -a_ * total(X)
+                H[:, jb, jc] += both
+                H[:, jc, jb] += both
+            score = s * lam * w                            # d loglik / d eta
+            lt = lt + total(loglik)
+            if free_a:
+                g[:, ja] += total(score * e)
+            g[:, jb] += -a_ * total(score)
+            fill(H, E)
+            if n_c:
+                fill(full, info * w)
+
+        prior = np.zeros((I, K, K))                        # prior curvature
+        for j, (lognormal, mean, var, lower, upper) in enumerate(a_prior):
+            a_ = np.exp(q[:, j])
+            if lognormal:                  # LogNormal(mean, var): Normal in log a
                 u = np.log(a_)
-                lt = lt - 0.5 * (u - mu_a) ** 2 / var_a
-                g[:, 0] -= (u - mu_a) / var_a
-                prior[:, 0] = max(1.0 / var_a, 1.0)
+                lt = lt - 0.5 * (u - mean) ** 2 / var
+                g[:, j] -= (u - mean) / var
+                prior[:, j, j] = max(1.0 / var, 1.0)
             else:                          # (truncated) Normal on a, in log a
-                lt = lt - 0.5 * (a_ - mu_a) ** 2 / var_a + np.log(a_)
-                g[:, 0] += 1.0 - a_ * (a_ - mu_a) / var_a
-                prior[:, 0] = a_ * a_ / var_a + 1.0
-                if lo_a is not None:
-                    lt = np.where(a_ < lo_a, -np.inf, lt)
-                if hi_a is not None:
-                    lt = np.where(a_ > hi_a, -np.inf, lt)
-        lt = lt - 0.5 * (b_ - b_mean) ** 2 / b_var
-        g[:, 1] -= (b_ - b_mean) / b_var
-        prior[:, 1] = 1.0 / b_var
+                lt = lt - 0.5 * (a_ - mean) ** 2 / var + np.log(a_)
+                g[:, j] += 1.0 - a_ * (a_ - mean) / var
+                prior[:, j, j] = a_ * a_ / var + 1.0
+                if lower is not None:
+                    lt = np.where(a_ < lower, -np.inf, lt)
+                if upper is not None:
+                    lt = np.where(a_ > upper, -np.inf, lt)
+        for j, k, precision in a_cross:                    # correlated Normal slopes
+            a_j, a_k = np.exp(q[:, j]), np.exp(q[:, k])
+            x_j, x_k = a_j - a_prior[j][1], a_k - a_prior[k][1]
+            lt = lt - precision * x_j * x_k
+            g[:, j] -= precision * a_j * x_k
+            g[:, k] -= precision * a_k * x_j
+            prior[:, j, k] = prior[:, k, j] = precision * a_j * a_k
+        for j, (mean, var) in enumerate(b_prior, start=n_a):
+            lt = lt - 0.5 * (q[:, j] - mean) ** 2 / var
+            g[:, j] -= (q[:, j] - mean) / var
+            prior[:, j, j] = 1.0 / var
+        for j, k, precision in b_cross:
+            x_j, x_k = q[:, n_a + j] - b_prior[j][0], q[:, n_a + k] - b_prior[k][0]
+            lt = lt - precision * x_j * x_k
+            g[:, n_a + j] -= precision * x_k
+            g[:, n_a + k] -= precision * x_j
+            prior[:, n_a + j, n_a + k] = prior[:, n_a + k, n_a + j] = precision
+        for j, (al, be) in enumerate(c_prior):
+            jc = n_a + n_b + j
+            c_ = expit(q[:, jc])
+            lt = lt + al * log_expit(q[:, jc]) + be * log_expit(-q[:, jc])
+            g[:, jc] = g[:, jc] - c_ * count[j] + al - (al + be) * c_
+            full[:, jc, jc] = c_ * (1.0 - c_) * (count[j] + al + be)
+            H[:, jc, jc] = full[:, jc, jc] - lost[j]
+        H += prior
 
-        if c is not None:
-            c_ = expit(gam_)
-            lt = lt + al * log_expit(gam_) + be * log_expit(-gam_)
-            g[:, 2] = (total(np.where(ones, 1.0 - w, 0.0)) - c_ * n
-                       + al - (al + be) * c_)
-            H[:, 0, 2] = H[:, 2, 0] = total(X * e)
-            H[:, 1, 2] = H[:, 2, 1] = -a_ * total(X)
-            H[:, 2, 2] = c_ * (1.0 - c_) * (n + al + be) - total(missing)
-
-        diag = np.arange(3)
-        H[:, diag, diag] += prior
-        g, H = g[:, free], H[:, free][:, :, free]
-        if c is not None:
-            full = np.zeros((I, 3, 3))                     # complete data: PD
-            fill(full, K * w)
-            full[:, 2, 2] = c_ * (1.0 - c_) * (n + al + be)
-            full[:, diag, diag] += prior
-            full = full[:, free][:, :, free]
+        if n_c:
+            full += prior
             d = 1.0 / np.sqrt(np.einsum("ijj->ij", full))
             smallest = np.linalg.eigvalsh(H * d[:, :, None] * d[:, None, :])[:, 0]
             H = np.where((smallest > _ITEM_STEP_MIN_EIG)[:, None, None], H, full)
 
         # A tiny relative ridge keeps the factorization safe in rounding.
-        k = len(free)
-        H = H * (1.0 + 1e-8 * np.eye(k))
+        H = H * (1.0 + 1e-8 * np.eye(K))
         L = np.linalg.cholesky(H)
         mean = np.linalg.solve(H, g[:, :, None])[:, :, 0]
         return lt, mean, L
@@ -1801,53 +1839,69 @@ def _mh_items_collapsed(
         """t log density of proposing x from q_from (up to a constant)."""
         r = np.einsum("ikj,ik->ij", L, x - q_from - newton)
         return (np.log(np.einsum("ijj->ij", L)).sum(axis=1)
-                - 0.5 * (df + len(free)) * np.log1p((r * r).sum(axis=1) / df))
+                - 0.5 * (df + K) * np.log1p((r * r).sum(axis=1) / df))
 
     # The step works inside a wide box; outside it (a = 0, or a parameter far
     # beyond any plausible value) the other draws move the item.  Requiring
     # both ends of a move to lie inside keeps the step reversible.
-    def inside(q):
-        ok = np.abs(q[:, 1]) < 1e4
-        if free_a:
-            ok &= (q[:, 0] > -12.0) & (q[:, 0] < 7.0)
-        if c is not None:
-            ok &= np.abs(q[:, 2]) < 25.0
-        return ok
+    low = np.repeat([-12.0, -1e4, -25.0], [n_a, n_b, n_c])
+    high = np.repeat([7.0, 1e4, 25.0], [n_a, n_b, n_c])
 
-    q = np.zeros((I, 3))
-    if free_a:
-        q[:, 0] = np.log(np.where(a0 > 0, a0, 1.0))
-    q[:, 1] = b0
-    if c is not None:
-        c0 = np.clip(np.asarray(c, dtype=np.float64), 1e-300, 1.0 - 1e-16)
-        q[:, 2] = np.log(c0) - np.log1p(-c0)
-    in_now = inside(q) & (a0 > 0 if free_a else True)
+    def inside(q):
+        return np.all((q > low) & (q < high), axis=1)
+
+    q = np.zeros((I, K))
+    in_now = np.ones(I, dtype=bool)
+    for j, x in enumerate(a0):
+        q[:, j] = np.log(np.where(x > 0, x, 1.0))
+        in_now &= x > 0
+    for j, x in enumerate(b0, start=n_a):
+        q[:, j] = x
+    for j, x in enumerate(c, start=n_a + n_b):
+        x = np.clip(np.asarray(x, dtype=np.float64), 1e-300, 1.0 - 1e-16)
+        q[:, j] = np.log(x) - np.log1p(-x)
+    in_now &= inside(q)
     q = np.where(in_now[:, None], q, 0.0)          # placeholder, never accepted
 
-    def unpack(qq):
-        return (np.exp(qq[:, 0]) if free_a else a0), qq[:, 1], qq[:, 2]
-
-    lt, newton, L = geometry(*unpack(q))
-    noise = rng.standard_normal((I, len(free)))
+    lt, newton, L = geometry(q)
+    noise = rng.standard_normal((I, K))
     noise /= np.sqrt(rng.chisquare(df, I) / df)[:, None]
-    move = newton + np.linalg.solve(np.swapaxes(L, 1, 2), noise[:, :, None])[:, :, 0]
-    q_new = q.copy()
-    q_new[:, free] += move
+    q_new = q + (newton + np.linalg.solve(np.swapaxes(L, 1, 2), noise[:, :, None])[:, :, 0])
     in_new = inside(q_new)
     q_new = np.where(in_new[:, None], q_new, q)
 
-    lt_new, newton_new, L_new = geometry(*unpack(q_new))
-    log_ratio = (lt_new - lt
-                 + log_q(q[:, free], q_new[:, free], newton_new, L_new)
-                 - log_q(q_new[:, free], q[:, free], newton, L))
+    lt_new, newton_new, L_new = geometry(q_new)
+    log_ratio = lt_new - lt + log_q(q, q_new, newton_new, L_new) - log_q(q_new, q, newton, L)
     accepted = (np.log(rng.uniform(size=I)) < log_ratio) & in_now & in_new
+    return ([np.where(accepted, np.exp(q_new[:, j]), x) for j, x in enumerate(a0)],
+            [np.where(accepted, q_new[:, j], x) for j, x in enumerate(b0, start=n_a)],
+            [np.where(accepted, expit(q_new[:, j]), x) for j, x in enumerate(c, start=n_a + n_b)],
+            accepted)
 
-    a_out, b_out, c_out = a, np.where(accepted, q_new[:, 1], b0), c
-    if free_a:
-        a_out = np.where(accepted, np.exp(q_new[:, 0]), a0)
-    if c is not None:
-        c_out = np.where(accepted, expit(q_new[:, 2]), c)
-    return a_out, b_out, c_out, accepted
+
+def _linked_sets(n, groups):
+    """0..n-1 split into sets: the members of a group, and whatever other
+    groups link to them, stand in one set."""
+    label = list(range(n))
+    for group in groups:
+        linked = {label[x] for x in group}
+        label = [min(linked) if x in linked else x for x in label]
+    return [[i for i in range(n) if label[i] == x] for x in sorted(set(label))]
+
+
+def _normal_given_rest(mean, cov, own, rest):
+    """The prior of some components of x ~ N(mean, cov) given the others.
+
+    ``own`` lists the positions of the components; ``rest`` [I, G - len(own)]
+    holds the values of the others, in order, one row per item.  Returns the
+    conditional means [I, len(own)] and the conditional precision matrix, which
+    is the same for every item.
+    """
+    others = [k for k in range(len(mean)) if k not in own]
+    Lam = np.linalg.inv(cov)
+    P = Lam[np.ix_(own, own)]
+    shift = np.linalg.solve(P, Lam[np.ix_(own, others)] @ (rest - mean[others]).T)
+    return mean[own] - shift.T, P
 
 
 def _trait_step_blocks(own_dims, D, estimated_blocks, corr):
@@ -2115,15 +2169,9 @@ def _scale_move_sets(node_models, dim_to_nodes, shared_groups, correlated_nodes)
     (``correlated_nodes``), and no node is a CustomNode, whose likelihood may
     depend on its parameters in another way.
     """
-    D = len(dim_to_nodes)
-    label = list(range(D))
     node_dim = {r: d for d, nodes in enumerate(dim_to_nodes) for r in nodes}
-    for group in shared_groups:
-        linked = {label[node_dim[r]] for r in group}
-        label = [min(linked) if x in linked else x for x in label]
     sets = []
-    for x in sorted(set(label)):
-        dims = [d for d in range(D) if label[d] == x]
+    for dims in _linked_sets(len(dim_to_nodes), [[node_dim[r] for r in group] for group in shared_groups]):
         nodes = [r for d in dims for r in dim_to_nodes[d]]
         if all(node_models[r].has_discrimination and not isinstance(node_models[r], CustomNode)
                and r not in correlated_nodes for r in nodes):
@@ -3101,6 +3149,15 @@ def run_chain(
                 f"estimated variance on its a prior.  A variance across slopes "
                 f"needs more than one slope; give the a prior a fixed variance.")
 
+    # Binary probit nodes whose items the item step moves, by first node of the
+    # set.  Nodes linked by shared slopes, locations or guessing parameters move
+    # together; a set with any other kind of node is left to the pooled draws.
+    _item_sets = {
+        nodes_[0]: nodes_
+        for nodes_ in _linked_sets(R, [*_a_groups_all, *_b_groups_all, *_c_groups_all])
+        if all(dispatch[r].is_augmentable and not dispatch[r].is_polytomous
+               and not dispatch[r].is_mixed for r in nodes_)}
+
     b_corr_is_iw      = isinstance(b_corr_spec, InverseWishartPrior)
     # Drawn by slice sampling: LKJ (any G) or a bounded scalar prior (G = 2)
     b_corr_is_lkj     = not isinstance(b_corr_spec, (FixedCorrelation, InverseWishartPrior))
@@ -3121,6 +3178,26 @@ def run_chain(
         ap = priors.resolve("a", a_reps[g_])
         v = getattr(ap, "variance", 0.5)
         return float(v) if isinstance(v, (int, float)) else 0.5
+
+    def _Sigma_b(cg_idx):
+        """Covariance of an item's locations over a b-correlation group: stored
+        whole (inverse-Wishart), or D R D from the variances and R."""
+        C_ = params["b.corr_matrix"][cg_idx]
+        if b_corr_is_iw:
+            return C_
+        D_ = np.diag(np.sqrt([float(params["b.variance"][g_]["b"]) for g_ in b_corr_groups[cg_idx]]))
+        return D_ @ C_ @ D_
+
+    def _Sigma_a(cg_idx):
+        """The same for the slopes of an a-correlation group (before truncation)."""
+        C_ = params["a.corr_matrix"][cg_idx]
+        if a_corr_is_iw:
+            return C_
+        D_ = np.diag(np.sqrt([_a_group_var(g_) for g_ in a_corr_groups[cg_idx]]))
+        return D_ @ C_ @ D_
+
+    def _a_prior_mean(g_):
+        return float(getattr(priors.resolve("a", a_reps[g_]), "mean", 1.0))
 
     def _a_prior_now(r_):
         """Node r_'s a prior, carrying the group's current variance when that
@@ -3432,6 +3509,66 @@ def run_chain(
             adapt_states[key] = dataclasses.replace(
                 st_, n_accepted=st_.n_accepted + float(acc), n_proposed=st_.n_proposed + 1)
 
+    def _given_other_groups(groups, corr_groups, mean, Sigma, values):
+        """Prior terms of the ``groups`` that are correlated a priori, given the
+        current values of the other groups of their correlation group:
+        {position in groups: (means [I], variance)}, and (j, k, precision) for
+        each pair that stands in ``groups`` itself (see _mh_items_collapsed)."""
+        at, cross = {}, []
+        for cg_idx, cg in enumerate(corr_groups):
+            own = [k for k, g_ in enumerate(cg) if g_ in groups]
+            if not own:
+                continue
+            rest = [np.asarray(values[g_], dtype=np.float64) for g_ in cg if g_ not in groups]
+            m, P = _normal_given_rest(np.array([mean(g_) for g_ in cg]), Sigma(cg_idx), own,
+                                      np.column_stack(rest) if rest else np.empty((I, 0)))
+            pos = [groups.index(cg[k]) for k in own]
+            for i, j in enumerate(pos):
+                at[j] = (m[:, i], 1.0 / P[i, i])
+                cross += [(pos[h], j, P[h, i]) for h in range(i)]
+        return at, cross
+
+    def _item_step(nodes):
+        """The item step (_mh_items_collapsed) for one set of _item_sets."""
+        slopes = sorted({a_node_to_g[r] for r in nodes
+                         if params["a"][a_node_to_g[r]] is not None and not _common_a[r]})
+        places = sorted({b_node_to_g[r] for r in nodes})
+        guesses = sorted({c_node_to_g[r] for r in nodes if dispatch[r].has_guessing})
+
+        at, a_cross = _given_other_groups(slopes, a_corr_groups, _a_prior_mean, _Sigma_a, params["a"])
+        a_prior = []
+        for j, g_ in enumerate(slopes):
+            if j in at:                         # correlated slopes: Normal, kept above 0
+                a_prior.append((False, *at[j], 0.0, None))
+                continue
+            pr = _a_prior_now(a_reps[g_])
+            a_prior.append((isinstance(pr, LogNormalPrior), float(getattr(pr, "mean", 1.0)),
+                            float(getattr(pr, "variance", 0.5)), getattr(pr, "lower", None),
+                            getattr(pr, "upper", None)))
+        at, b_cross = _given_other_groups(places, b_corr_groups, lambda g_: params["b.mean"][g_]["b"],
+                                          _Sigma_b, params["b"])
+        b_prior = [at.get(j) or (params["b.mean"][g_]["b"], params["b.variance"][g_]["b"])
+                   for j, g_ in enumerate(places)]
+        c_prior = []
+        for g_ in guesses:
+            pr = priors.resolve("c", _c_groups_all[g_][0])
+            c_prior.append((float(getattr(pr, "alpha", 5.0)), float(getattr(pr, "beta", 17.0))))
+
+        a_new, b_new, c_new, _ = _mh_items_collapsed(
+            [_ItemCells(data.Y_star[r], data.row_idx[r], data.col_idx[r],
+                        params["theta"][node_to_dim[r]], _offsets[r],
+                        slopes.index(a_node_to_g[r]) if a_node_to_g[r] in slopes
+                        else params["a"][a_node_to_g[r]],
+                        places.index(b_node_to_g[r]),
+                        guesses.index(c_node_to_g[r]) if dispatch[r].has_guessing else None)
+             for r in nodes],
+            [params["a"][g_] for g_ in slopes], [params["b"][g_] for g_ in places],
+            [params["c"][g_] for g_ in guesses],
+            a_prior=a_prior, b_prior=b_prior, c_prior=c_prior, a_cross=a_cross, b_cross=b_cross, rng=rng)
+        for kind, groups, new in (("a", slopes, a_new), ("b", places, b_new), ("c", guesses, c_new)):
+            for g_, x in zip(groups, new, strict=True):
+                params[kind][g_] = x
+
     gibbs_owned_dims = [
         d for d in range(D)
         if all(dispatch[_r].is_augmentable for _r in dim_to_nodes[d])
@@ -3644,30 +3781,13 @@ def run_chain(
             _offset = _offsets[r]
 
             # ----------------------------------------------------------
-            # Items of a binary probit node, with Z (and U) integrated out
+            # Items of binary probit nodes, with Z (and U) integrated out
             # ----------------------------------------------------------
-            # Runs before U and Z are drawn below, and before anything that
-            # uses a_r, b_r or c_r.  Items whose a, b or c is shared or
-            # correlated across nodes are left to the pooled draws.
-            if (d_info.is_augmentable and not d_info.is_polytomous
-                    and not d_info.is_mixed
-                    and not (a_node_in_shared[r] or a_node_in_a_corr[r]
-                             or b_node_in_shared[r] or b_node_in_b_corr[r]
-                             or (d_info.has_guessing and c_node_in_shared[r]))):
-                _free_a = a_r is not None and not _common_a[r]
-                _a_new, _b_new, _c_new, _ = _mh_items_collapsed(
-                    data.Y_star[r], row_idx, col_idx, theta_r, _offset,
-                    a_r, b_r, c_r if d_info.has_guessing else None,
-                    a_prior=_a_prior_now(r) if _free_a else None,
-                    b_mean=params["b.mean"][g_b]["b"], b_var=tau2_r,
-                    c_prior=priors.resolve("c", r) if d_info.has_guessing else None,
-                    free_a=_free_a, rng=rng,
-                )
-                params["b"][g_b] = b_r = _b_new
-                if _free_a:
-                    params["a"][g_a] = a_r = _a_new
-                if d_info.has_guessing:
-                    params["c"][g_c] = c_r = _c_new
+            # At the first node of its set: before the U and Z of any node of
+            # the set are drawn below, and before anything uses its a, b or c.
+            if r in _item_sets:
+                _item_step(_item_sets[r])
+                b_r, a_r, c_r = params["b"][g_b], params["a"][g_a], params["c"][g_c]
 
             # _offset is the RAW covariate linear predictor.  Passed directly to
             # sample_Z / log_prob (they apply a_i themselves).  But wherever we
@@ -4908,16 +5028,7 @@ def run_chain(
         if any_b_corr:
             for cg_idx, cg in enumerate(b_corr_groups):
                 G_cg = len(cg)
-                # Build Sigma_b: either the stored full covariance (InvWishart)
-                # or D R D from per-group tau2 and the correlation matrix (LKJ/Fixed).
-                if b_corr_is_iw:
-                    Sigma_b = params["b.corr_matrix"][cg_idx]
-                else:
-                    # DRD: diagonal of sqrt(tau2) values, scaled by stored corr matrix
-                    tau2_vec = np.array([params["b.variance"][g]["b"] for g in cg],
-                                        dtype=np.float64)
-                    D_b  = np.diag(np.sqrt(tau2_vec))
-                    Sigma_b = D_b @ params["b.corr_matrix"][cg_idx] @ D_b
+                Sigma_b = _Sigma_b(cg_idx)
 
                 # Statistics pooled over EVERY node of each b-group, on the
                 # cells where Z was drawn (not the 3PL guess cells, where Z is
@@ -5021,22 +5132,8 @@ def run_chain(
         if any_a_corr:
             for cg_idx, cg in enumerate(a_corr_groups):
                 G_cg = len(cg)
-                rep_nodes = [a_reps[g] for g in cg]
-
-                if a_corr_is_iw:
-                    Sigma_a = params["a.corr_matrix"][cg_idx]
-                else:
-                    # For LKJ path: reconstruct Sigma_a from per-group variances
-                    # a prior variance is used as the scale; resolve from representative node
-                    var_vec = [_a_group_var(g_) for g_ in cg]
-                    D_a = np.diag(np.sqrt(np.array(var_vec)))
-                    Sigma_a = D_a @ params["a.corr_matrix"][cg_idx] @ D_a
-
-                # Resolve mu_a from representative node priors
-                mu_a_vec = np.array([
-                    float(getattr(priors.resolve("a", rep_nodes[k]), "mean", 1.0))
-                    for k in range(G_cg)
-                ])
+                Sigma_a = _Sigma_a(cg_idx)
+                mu_a_vec = np.array([_a_prior_mean(g_) for g_ in cg])
 
                 # Componentwise exact Gibbs over the groups, vectorized
                 # over items.  a_i ~ MVN(mu_a, Sigma_a) on the positive orthant,

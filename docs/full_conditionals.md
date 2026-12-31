@@ -1055,7 +1055,15 @@ The curvature affects only how fast the chain moves, not where it converges, bec
 
 **Order.** The step runs first in the node's update. $U$ and $Z$ are redrawn immediately after it, so the pair is a joint update of $(q_i, U_{\cdot i}, Z_{\cdot i})$; no block that conditions on $Z$ runs in between. The exact draws of §3.1a, §2.2, §2.4 and §3.2 then follow unchanged. They keep the chain moving where they are the better move (slopes near 0) and in the far corners where the step does not act ($\log a_i$ outside $(-12, 7)$, $|b_{ir}| \ge 10^4$).
 
-It applies to probit Rasch, 2PL and 3PL nodes (and two-category probit GRM nodes, which are the same model). Items whose $a$, $b$ or $c$ is shared or correlated across nodes keep the pooled draws only. Implemented in `mcmc_sampler._mh_items_collapsed()`.
+**Items correlated across nodes.** The step needs only a Normal prior on $b_{ir}$ and on $a_i$, and a Normal prior stays Normal when the item's values at the other nodes are given. With $b_i \sim \mathcal{N}_G(\mu, \Sigma_b)$ across a correlation group, $\Lambda = \Sigma_b^{-1}$, and $S$ the members that move ($-S$ the others),
+
+$$b_{i,S} \mid b_{i,-S} \sim \mathcal{N}\!\left(\mu_S - \Lambda_{SS}^{-1}\Lambda_{S,-S}\,(b_{i,-S} - \mu_{-S}),\; \Lambda_{SS}^{-1}\right).$$
+
+So the prior mean depends on the item, and nothing else changes: each node moves in turn, given the current values of the others. The same holds for correlated slopes with $\Sigma_a$ and $\mu_a$, kept above 0; the truncation constant does not involve $a$.
+
+**Items shared across nodes.** A shared parameter enters the likelihood of several nodes, so nodes linked by a shared $a$, $b$ or $c$ (directly or through a third node) move together. $q_i$ then holds each distinct parameter once, the log-likelihoods and the curvatures of the nodes add up, each in its own entries, and each prior counts once. If two parameters of the set are correlated a priori, $\Lambda_{SS}$ is not diagonal and its off-diagonal entry adds $-\Lambda_{jk}(x_j - m_j)(x_k - m_k)$ to $\log\pi$. The step runs before any node of the set redraws $U$ and $Z$.
+
+It applies to probit Rasch, 2PL and 3PL nodes (and two-category probit GRM nodes, which are the same model). A set that also contains another kind of node, for example a location shared by a probit and a logit node, keeps the pooled draws only. Implemented in `mcmc_sampler._mh_items_collapsed()`; the conditional prior comes from `_normal_given_rest()` and the sets from `_linked_sets()`.
 
 ### 5.5 Trait step with $Z$ integrated out (probit nodes)
 

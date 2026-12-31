@@ -6,6 +6,19 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (slow mixing of items shared or correlated across nodes)
+- Slopes, locations and guessing parameters that are shared or correlated across
+  binary probit nodes now also move with the latent responses integrated out (full
+  conditionals §5.4). They were left out before, so steep and extreme items barely
+  moved. In a 2PL fit with 1,000 persons, 20 items and three nodes, the slowest slope
+  went from 6 to 585 effective draws out of 4,000 with correlated locations, from 15
+  to 728 with correlated slopes, and from 11 to 620 with shared locations. Chains of
+  the usual length could give intervals that were too narrow: rerun 2PL and 3PL fits
+  with shared or correlated items.
+- These fits take longer, 1.2 to 1.5 times as long in the cases measured, and the
+  same seed gives different draws. All other models give exactly the same draws as
+  before.
+
 ### Fixed (slow mixing of correlations)
 - An estimated correlation, between traits or between the locations or slopes of
   different nodes, took one small random step per iteration. Each iteration now
@@ -21,6 +34,7 @@ All notable changes to `irtree` are documented here. The format follows
   longer does.
 - `accept_rates` and `frozen_at` no longer list correlations. The same seed gives
   different draws than before for models with an estimated correlation.
+
 ### Changed (posterior predictive checks: three statistics, 95% intervals)
 - `fit.ppmc()` keeps one statistic per assumption: `biserial` (discriminations),
   `mantel_haenszel` (local dependence) and `category_counts` (trait distribution),
@@ -74,8 +88,7 @@ All notable changes to `irtree` are documented here. The format follows
   that could be too narrow. Each iteration now first moves the parameters of every
   item with the latent responses integrated out (full conditionals §5.4). This
   applies to probit Rasch, 2PL and 3PL nodes, with covariates and every accepted
-  prior; items whose parameters are shared or correlated across nodes are not
-  covered.
+  prior.
 - A fit at binary probit nodes takes longer, 1.7 to 2.3 times as long in the
   cases measured, for many times more effective draws. The same seed gives
   different draws than before. Rerun 2PL and 3PL fits whose effective sample

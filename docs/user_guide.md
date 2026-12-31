@@ -219,8 +219,9 @@ At probit nodes the traits of each person, and at binary probit nodes the
 parameters of each item, first move with the latent responses integrated out.
 This keeps persons who answer every item alike (no rapid guess, for example),
 and steep, very easy or very hard items, mixing. Neither update needs tuning.
-The one for items is skipped when their parameters are shared or correlated
-across nodes, and such items can therefore mix more slowly.
+Items shared or correlated across binary probit nodes are included. The update is
+skipped when an item parameter is shared with another kind of node (a logit node,
+for example); such items can mix more slowly.
 
 ### Options
 

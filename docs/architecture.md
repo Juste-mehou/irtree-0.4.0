@@ -356,9 +356,11 @@ Six moves leave the target invariant and only speed up mixing
 -   **Item step** at binary probit nodes (`_mh_items_collapsed`): a, b and c
     of each item move with Z (and U) integrated out, by a Metropolis-Hastings
     step whose proposal is one Newton step plus t noise; U and Z are redrawn
-    right after it. Given Z, steep and extreme items otherwise crawl. Items
-    with a parameter shared or correlated across nodes are left to the pooled
-    draws.
+    right after it. Given Z, steep and extreme items otherwise crawl. Nodes
+    that share a, b or c move in one step (`_linked_sets`); values correlated
+    with other nodes' enter through the prior given those
+    (`_normal_given_rest`). A set with any other kind of node is left to the
+    pooled draws.
 -   **Cowles step** for ordered GRM thresholds: a joint random walk on
     (τ₁, log gaps) with Z integrated out, then Z redrawn, so the thresholds
     are not confined to the narrow gap between neighbouring latent
@@ -1195,7 +1197,8 @@ The stages, in order:
     dimensions whose nodes are all augmented, one step per block of correlated
     dimensions (§3.9). Every node redraws U and Z in stage 1.
 1.  **Node loop.** Binary probit: the item step (`_mh_items_collapsed`, §3.9)
-    on a, b, c of the node alone → `sample_Z` → `gibbs_b` (unless b is
+    on a, b, c, for all nodes that share one of them at the first of these
+    nodes → `sample_Z` → `gibbs_b` (unless b is
     shared, correlated or has a logit member) → slopes by `gibbs_a`
     (bounded prior) or `_mh_discrimination` (LogNormal), unless shared or
     correlated. 3PL: the item step → `sample_U_3pl` → `sample_Z` on U = 0 → b, c, a as
@@ -1235,7 +1238,7 @@ items), discriminations, offsets and node types are handled in one place.
 | Helper | Block |
 |----|----|
 | `_mh_traits_collapsed` | Trait step: a person's correlated traits at probit nodes, Z and U integrated out (cells from `_trait_cells`, blocks from `_trait_step_blocks`) |
-| `_mh_items_collapsed` | Item step: a, b, c of an item at a binary probit node, Z and U integrated out |
+| `_mh_items_collapsed` | Item step: a, b, c of an item at a binary probit node, or at several that share some of them, Z and U integrated out |
 | `_mh_discrimination` | Probit slopes under a LogNormal prior (log scale; `common` for one slope per node) |
 | `_mh_logit_discrimination`, `_mh_logit_guessing` | Logit/GPCM slopes (log scale), logit 3PL guessing (logit scale) |
 | `_mh_diag_units` | Vectorized per-person / per-item random walk: logit θ and b, GPCM steps, binary b with logit members |
