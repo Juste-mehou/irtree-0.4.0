@@ -16,6 +16,7 @@ import irtree
 from irtree import marginal as mg
 from irtree._chain_reader import ChainReader
 from irtree.constraints import Constraints
+from irtree.priors import FixedCorrelation
 
 
 # ---------------------------------------------------------------------------
@@ -132,7 +133,12 @@ def test_correlated_dimensions_match_fixed_grid():
 def test_points_are_chosen_and_reported():
     Y = _disengagement()
     spec = irtree.disengagement_tree(binary=True)
-    fit = _fit(Y, spec, [irtree.make_node("rasch"), irtree.make_node("rasch")])
+    nodes = [irtree.make_node("rasch"), irtree.make_node("rasch")]
+    # A fixed correlation: a single draw near 1 would need more points than the
+    # largest number tried, and whether a short chain holds one is luck.
+    priors = irtree.build_default_priors(spec, nodes)
+    priors.set("theta.correlation", FixedCorrelation(0.5))
+    fit = _fit(Y, spec, nodes, priors=priors)
     auto, fine = _table(fit), _table(fit, points=31)
     assert auto.points in mg.GH_STEPS and auto.change < mg.TOL
     assert np.isnan(fine.change) and fine.points == 31

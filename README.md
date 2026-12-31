@@ -13,8 +13,8 @@ truncated-Normal prior, 3PL guessing (Béguin–Glas), covariate effects and mis
 covariate values. **Metropolis–Hastings** is used only where no closed-form
 conditional exists: every parameter of logit, GPCM and custom nodes,
 discriminations under a LogNormal prior, non-conjugate variances and LKJ
-correlations. Extra moves (an item step with the latent responses integrated out
-at binary probit nodes, a Cowles threshold step, a location move and
+correlations. Extra moves (trait and item steps with the latent responses
+integrated out at probit nodes, a Cowles threshold step, a location move and
 interweaving between covariate effects and the parameters they shift) keep the
 chains mixing.
 

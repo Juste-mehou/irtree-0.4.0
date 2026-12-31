@@ -150,8 +150,8 @@ every conjugate parameter has a standard full conditional:
 | Correlations (LKJ) | No closed form | MH (Fisher-z / vine) |
 
 > **Net effect.** A tree of probit Rasch, 2PL, 3PL and GRM nodes with the
-> default priors is Gibbs apart from the GRM Cowles step, the item step of
-> binary nodes (§3.9, which has nothing to tune) and any estimated
+> default priors is Gibbs apart from the GRM Cowles step, the trait step and
+> the item step (§3.9, which have nothing to tune) and any estimated
 > correlation. MH is needed for validity only where no closed form exists:
 > logit, GPCM and custom nodes; LogNormal slopes; HalfNormal variance priors;
 > LKJ correlations; estimated slope variances.
@@ -343,9 +343,14 @@ freeze iteration.
 
 ## 3.9 Moves that improve mixing
 
-Four moves leave the target invariant and only speed up mixing
+Five moves leave the target invariant and only speed up mixing
 (`full_conditionals.md` §5):
 
+-   **Trait step** at probit nodes (`_mh_traits_collapsed`), first in the
+    iteration: the correlated traits of each person move together with Z (and
+    U) integrated out, by the same kind of proposal as the item step; every
+    node then redraws U and Z. Given Z, the traits of persons whose answers
+    were easy to predict (no rapid guess, all items right) otherwise crawl.
 -   **Item step** at binary probit nodes (`_mh_items_collapsed`): a, b and c
     of each item move with Z (and U) integrated out, by a Metropolis-Hastings
     step whose proposal is one Newton step plus t noise; U and Z are redrawn
@@ -662,7 +667,7 @@ irtree/                              # repository root
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
 │   ├── conftest.py
-│   └── test_*.py                    # 53 files, one per module or capability
+│   └── test_*.py                    # 54 files, one per module or capability
 ├── notebooks/
 │   └── tests/                       # the inspectable test notebooks (00–50)
 └── replication/                     # the runs behind Sections 6 and 7 of the paper
@@ -1177,10 +1182,14 @@ Every node is either augmented (probit: Rasch, 2PL, 3PL, GRM, mixed GRM; Z is
 drawn) or not (logit 2PL/3PL, GPCM/PCM, custom; MH on the node likelihood).
 The stages, in order:
 
-1.  **Node loop.** Binary probit: `sample_Z` → `gibbs_b` (unless b is
+0.  **Traits with Z and U integrated out** (`_mh_traits_collapsed`), for
+    dimensions whose nodes are all augmented, one step per block of correlated
+    dimensions (§3.9). Every node redraws U and Z in stage 1.
+1.  **Node loop.** Binary probit: the item step (`_mh_items_collapsed`, §3.9)
+    on a, b, c of the node alone → `sample_Z` → `gibbs_b` (unless b is
     shared, correlated or has a logit member) → slopes by `gibbs_a`
     (bounded prior) or `_mh_discrimination` (LogNormal), unless shared or
-    correlated. 3PL: `sample_U_3pl` → `sample_Z` on U = 0 → b, c, a as
+    correlated. 3PL: the item step → `sample_U_3pl` → `sample_Z` on U = 0 → b, c, a as
     above. GRM: Cowles step → `sample_Z_grm` → `gibbs_thresholds_grm`
     (shared thresholds: Z only here). Mixed GRM: binary items as binary
     probit, polytomous items as GRM. Logit/GPCM: a and c by
@@ -1216,6 +1225,8 @@ items), discriminations, offsets and node types are handled in one place.
 
 | Helper | Block |
 |----|----|
+| `_mh_traits_collapsed` | Trait step: a person's correlated traits at probit nodes, Z and U integrated out (cells from `_trait_cells`, blocks from `_trait_step_blocks`) |
+| `_mh_items_collapsed` | Item step: a, b, c of an item at a binary probit node, Z and U integrated out |
 | `_mh_discrimination` | Probit slopes under a LogNormal prior (log scale; `common` for one slope per node) |
 | `_mh_logit_discrimination`, `_mh_logit_guessing` | Logit/GPCM slopes (log scale), logit 3PL guessing (logit scale) |
 | `_mh_diag_units` | Vectorized per-person / per-item random walk: logit θ and b, GPCM steps, binary b with logit members |

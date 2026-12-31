@@ -26,6 +26,8 @@ Derivations of the full conditional distributions used by the Gibbs and MH updat
 >   location move, interweaving); the logistic-equivalent rescaling (§1.1).
 > - **Item step** (§5.4): binary probit nodes first move their own item parameters
 >   with Z (and U) integrated out.
+> - **Trait step** (§5.5): each iteration first moves the traits of probit nodes
+>   with Z (and U) integrated out.
 
 **Notation used throughout:**
 
@@ -954,7 +956,7 @@ whose hyperprior is a `HalfNormalPrior` (§4).
 
 ## 5. Moves that improve mixing
 
-Each update in §2–§3 is a valid step on its own. Four extra moves exist because some directions of the posterior are crossed very slowly by one-block-at-a-time updates. Each leaves the target invariant, so adding it never changes what the chain converges to, only how fast.
+Each update in §2–§3 is a valid step on its own. Five extra moves exist because some directions of the posterior are crossed very slowly by one-block-at-a-time updates. Each leaves the target invariant, so adding it never changes what the chain converges to, only how fast.
 
 ### 5.1 Cowles step for ordered thresholds
 
@@ -1043,6 +1045,32 @@ The curvature affects only how fast the chain moves, not where it converges, bec
 
 It applies to probit Rasch, 2PL and 3PL nodes (and two-category probit GRM nodes, which are the same model). Items whose $a$, $b$ or $c$ is shared or correlated across nodes keep the pooled draws only. Implemented in `mcmc_sampler._mh_items_collapsed()`.
 
+### 5.5 Trait step with $Z$ integrated out (probit nodes)
+
+**The problem** is the one of §5.4, seen from the person. Given $Z$, person $p$'s responses carry $\sum a_i^2$ units of information about $\theta_p$. The responses themselves keep the share $\sum a_i^2 K_{pi} / \sum a_i^2$, with $K_{pi} = 1 - \operatorname{Var}(Z_{pi} \mid Y^*_{pi})$. With prior precision 1, successive draws of $\theta_p$ given $Z$ have, near the posterior mode, the autocorrelation
+
+$$\rho_p = 1 - \frac{1 + \sum_i a_i^2 K_{pi}}{1 + \sum_i a_i^2},$$
+
+close to 1 for a person whose responses were easy to predict: all right on easy items, or never a rapid guess at a disengagement node, which can be most persons. Those traits move in steps that are far too small, and the trait correlations and the person covariate effects, which are updated from the traits, are slowed with them.
+
+**The step.** Let $\theta_p$ collect the traits of person $p$ in one block of correlated dimensions whose nodes are all probit. Integrate $Z$ and $U$ out of every node:
+
+$$\log \pi(\theta_p \mid \cdot) = \sum_{r}\sum_{i:\,T_r[p,i]=1} \log\Pr(Y^*_{pir} \mid \theta_p) - \tfrac12\,\theta_p^\top \Lambda\,\theta_p + \theta_p^\top l_p,$$
+
+with $\Lambda$ the block's precision given the other dimensions and $l_p$ the linear term that carries the current values of correlated dimensions updated elsewhere (logit nodes); $l_p = 0$ when there are none. Dimensions without prior correlation form separate blocks.
+
+**One formula for every node type.** A response says that $Z \sim \mathcal{N}(\mu, 1)$ lies in an interval $(L, H]$: $(0, \infty)$ or $(-\infty, 0]$ for a binary response with $\mu = a(\theta - b + \text{offset})$; $(a\tau_m, a\tau_{m+1}]$ for category $m$ of a GRM item with $\mu = a(\theta + \text{offset})$. With $l = L - \mu$, $h = H - \mu$ and $P = \Phi(h) - \Phi(l)$,
+
+$$\frac{\partial \log P}{\partial \mu} = \frac{\phi(l) - \phi(h)}{P} = E(Z - \mu \mid Y^*), \qquad K = -\frac{\partial^2 \log P}{\partial \mu^2} = 1 - \operatorname{Var}(Z \mid Y^*) \in [0, 1].$$
+
+At a 3PL node the slope is $w\lambda$ and the curvature $wK - w(1-w)\lambda^2$, as in §5.4; when their sum over a person's cells falls below a fifth of the complete-data value $\sum a^2 wK$, the latter is used.
+
+**Proposal and acceptance** are those of §5.4 with $H = \Lambda + \operatorname{diag}\!\left(\sum a_i^2 K_{pi}\right)$: one Newton step plus $t_5$ noise, with the Hastings ratio, accepted person by person and block by block. Nothing is tuned.
+
+**Order.** The step opens the iteration. Every node redraws its $U$ and $Z$ from the new traits before anything reads them, so the step and those draws are together a valid update of $(\theta, U, Z)$ (a partially collapsed Gibbs sampler; van Dyk and Park, 2008). The exact draw of $\theta$ given $Z$ (§2.6) follows later in the iteration, as before.
+
+It does not apply to dimensions with a node that has no latent response (logit, GPCM, custom, and the probit GRM nodes on the Metropolis-Hastings path): their traits are already updated against the response likelihood (§3.4). Implemented in `mcmc_sampler._mh_traits_collapsed()`; the blocks come from `_trait_step_blocks()`.
+
 ## 6. Summary table
 
 Defaults are marked (default). "Gibbs" means an exact draw from the full conditional; "MH" a Metropolis-Hastings step tuned during warm-up.
@@ -1076,6 +1104,7 @@ Defaults are marked (default). "Gibbs" means an exact draw from the full conditi
 | β, κ, γ (one vector per group) | $\mathcal{N}(\mu_0, \tau^2_g I)$ | Multivariate Normal (pooled over member nodes) | Gibbs; MH with a logit member | 2.11.1, 3.4 |
 | missing $X$, $Q$, $W$ features | $\mathcal{N}(0, 1)$ per feature (default) | Multivariate Normal, given observed features | Gibbs; MH for units a logit node uses | 2.11.2, 3.4 |
 | $(a_i, b_{ir}, c_i)$ of a binary probit node, own parameters | their priors | none ($Z$, $U$ integrated out) | MH move per item, then $U$, $Z$ redrawn | 5.4 |
+| $\theta_p$ of a block of probit dimensions | $\mathcal{N}(0, \Sigma)$ | none ($Z$, $U$ integrated out) | MH move per person, then $U$, $Z$ redrawn | 5.5 |
 | common θ/b location | (priors of θ and b) | Normal | Gibbs move | 5.2 |
 | κ given $b - Q\kappa$; β given $\theta + X\beta$ | (coefficient prior) | Multivariate Normal | Gibbs move (ASIS) | 5.3 |
 
@@ -1101,5 +1130,6 @@ Defaults are marked (default). "Gibbs" means an exact draw from the full conditi
 - Roberts, G. O., Gelman, A., & Gilks, W. R. (1997). Weak convergence and optimal scaling of random walk Metropolis algorithms. *The Annals of Applied Probability*, 7(1), 110–120.
 - Sahu, S. K. (2002). Bayesian estimation and model choice in item response models. *Journal of Statistical Computation and Simulation*, 72(3), 217–232.
 - Samejima, F. (1969). Estimation of latent ability using a response pattern of graded scores. *Psychometrika Monograph Supplement*, 34(4, Pt. 2), No. 17.
+- van Dyk, D. A., & Park, T. (2008). Partially collapsed Gibbs samplers: Theory and methods. *Journal of the American Statistical Association*, 103(482), 790–796.
 - Yu, Y., & Meng, X.-L. (2011). To center or not to center: That is not the question. An ancillarity–sufficiency interweaving strategy (ASIS) for boosting MCMC efficiency. *Journal of Computational and Graphical Statistics*, 20(3), 531–570.
 - Zellner, A. (1962). An efficient method of estimating seemingly unrelated regressions and tests for aggregation bias. *Journal of the American Statistical Association*, 57(298), 348–368. (Normal linear regression conjugacy; the template used for β, κ, γ and the missing covariates.)

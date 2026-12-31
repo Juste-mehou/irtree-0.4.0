@@ -197,10 +197,10 @@ builds it from a short name:
 
 | Short name | Class | Model of an item at the node | Link | Updates |
 |---|---|---|---|---|
-| `"rasch"`, `"1pl"` | `ProbitRaschNode` | Rasch | probit | exact, after a Metropolis-Hastings update of the item parameters |
-| `"2pl"` | `ProbitTwoPLNode` | two-parameter | probit | exact, after a Metropolis-Hastings update of the item parameters |
-| `"3pl"` | `ProbitThreePLNode` | three-parameter | probit | exact, after a Metropolis-Hastings update of the item parameters |
-| `"grm"` | `GRMNode` | graded response | probit | exact, after a Metropolis-Hastings update of the thresholds (and discriminations) |
+| `"rasch"`, `"1pl"` | `ProbitRaschNode` | Rasch | probit | exact, after a Metropolis-Hastings update of the traits and item parameters |
+| `"2pl"` | `ProbitTwoPLNode` | two-parameter | probit | exact, after a Metropolis-Hastings update of the traits and item parameters |
+| `"3pl"` | `ProbitThreePLNode` | three-parameter | probit | exact, after a Metropolis-Hastings update of the traits and item parameters |
+| `"grm"` | `GRMNode` | graded response | probit | exact, after a Metropolis-Hastings update of the traits and thresholds (and discriminations) |
 | `"logit-rasch"`, `"logit-1pl"` | `LogitRaschNode` | Rasch | logit | Metropolis-Hastings |
 | `"logit-2pl"` | `LogitTwoPLNode` | two-parameter | logit | Metropolis-Hastings |
 | `"logit-3pl"` | `LogitThreePLNode` | three-parameter | logit | Metropolis-Hastings |
@@ -215,11 +215,12 @@ updated by Metropolis-Hastings as a whole when it is mixed, when its
 discriminations are shared or correlated across nodes, or when its thresholds
 are shared.
 
-At binary probit nodes the item parameters of each item first move together,
-with the latent responses integrated out. This keeps steep and very easy or
-very hard items mixing. It needs no tuning, and it is skipped for items whose
-parameters are shared or correlated across nodes, which can therefore mix more
-slowly.
+At probit nodes the traits of each person, and at binary probit nodes the
+parameters of each item, first move with the latent responses integrated out.
+This keeps persons who answer every item alike (no rapid guess, for example),
+and steep, very easy or very hard items, mixing. Neither update needs tuning.
+The one for items is skipped when their parameters are shared or correlated
+across nodes, and such items can therefore mix more slowly.
 
 ### Options
 
@@ -470,9 +471,9 @@ fit = m.fit(chains=4, iters=4000, seed=2026)
 **Adaptive warm-up.** Each Metropolis-Hastings block tunes its proposal until its
 acceptance rate has stayed near its target for three windows of 100 iterations,
 or until the cap (at most half of the run). Draws are kept once every block has
-stopped tuning. When no block needs tuning (the item update of binary probit
-nodes has none), the first 600 iterations are discarded. A run needs about 1,600 iterations or more; for a shorter trial run,
-use a fixed warm-up:
+stopped tuning. When no block needs tuning (the first updates of traits and items
+at probit nodes have none), the first 600 iterations are discarded. A run needs
+about 1,600 iterations or more; for a shorter trial run, use a fixed warm-up:
 
 ```python
 trial = m.fit(chains=1, iters=300, warmup=100)

@@ -28,6 +28,9 @@ statistic below is built from this "latent view" (_latent_view /
 _latent_resid), so masks, discriminations, offsets and node types are
 handled in one place.
 
+0. Traits of dimensions whose nodes are all augmented, person by person, with
+   Z and U integrated out (_mh_traits_collapsed; one step per block of
+   correlated dimensions).  Every node redraws U and Z in step 1.
 1. Node loop (one node at a time)
      binary probit, first: the item step with Z (and U) integrated out
                      (_mh_items_collapsed) on the node's own a, b, c; then
@@ -1625,6 +1628,56 @@ _ITEM_STEP_MIN_EIG = 0.02    # below this the observed curvature is not used
 _HALF_LOG_2PI = 0.5 * math.log(2.0 * math.pi)
 
 
+def _probit_sign_terms(se):
+    """Terms of one binary response per cell, with se = +-eta (+ for a 1).
+
+    Returns log Phi(se); lam = phi(se) / Phi(se), so the slope in eta is
+    +-lam; and 1 - Var(Z | the response) = lam (lam + se), the information in
+    eta that the response keeps, between 0 and 1.
+    """
+    lp = log_ndtr(se)
+    # lam never exceeds |se| + 1; the cap is against rounding far in the tail.
+    # lam and the curvature only shape a proposal.
+    lam = np.minimum(np.exp(np.minimum(-0.5 * se * se - _HALF_LOG_2PI - lp, 30.0)),
+                     np.abs(se) + 1.0)
+    return lp, lam, np.clip(lam * (lam + se), 0.0, 1.0)
+
+
+def _probit_interval_terms(lo, hi):
+    """Terms of one ordered response per cell: Z ~ N(mu, 1) lies between two
+    cut points, lo and hi (relative to mu, either may be infinite).
+
+    Returns log Pr(lo < Z - mu < hi); its slope in mu, E(Z - mu | response);
+    and 1 - Var(Z | response), between 0 and 1.  The binary case is an
+    interval with one infinite end (_probit_sign_terms).
+    """
+    # Differences of Phi are formed in the lower tail, where they keep their
+    # precision; flipping the sign of Z - mu changes only the sign of the slope.
+    flip = lo > 0.0
+    lower, upper = np.where(flip, -hi, lo), np.where(flip, -lo, hi)
+    log_up, log_lo = log_ndtr(upper), log_ndtr(lower)
+    with np.errstate(divide="ignore", invalid="ignore"):
+        lp = log_up + np.log1p(-np.exp(log_lo - log_up))
+
+    def density(x):                        # phi(x) / Pr and x phi(x) / Pr
+        finite = np.isfinite(x)
+        x0 = np.where(finite, x, 0.0)
+        d = np.where(finite, np.exp(np.minimum(-0.5 * x0 * x0 - _HALF_LOG_2PI - lp, 300.0)), 0.0)
+        return d, x0 * d
+    d_lo, xd_lo = density(lower)
+    d_up, xd_up = density(upper)
+    slope = np.clip(d_lo - d_up, lower, upper)    # a mean lies inside its interval
+    info = np.clip(slope * slope - xd_lo + xd_up, 0.0, 1.0)
+    return lp, np.where(flip, -slope, slope), info
+
+
+def _guessing_mixture(ones, lp, log_c, log_1mc):
+    """Log-likelihood of a 3PL response from lp = log Phi(+-eta), and the
+    probability that it came from the ability process (1 for a wrong answer)."""
+    loglik = np.where(ones, np.logaddexp(log_c, log_1mc + lp), log_1mc + lp)
+    return loglik, np.where(ones, np.exp(log_1mc + lp - loglik), 1.0)
+
+
 def _mh_items_collapsed(
     y, row_idx, col_idx, theta, offset, a, b, c, *,
     a_prior, b_mean, b_var, c_prior, free_a, rng,
@@ -1697,23 +1750,14 @@ def _mh_items_collapsed(
     def geometry(a_, b_, gam_):
         """Log target, Newton mean and Cholesky factor of the curvature at q."""
         e = a_[col_idx] * (th - b_[col_idx] + off)
-        se = s * e
-        lp = log_ndtr(se)
-        # phi(se) / Phi(se), capped at |se| + 1 (it never exceeds that) against
-        # rounding far in the tail.  It only shapes the proposal.
-        lam = np.minimum(np.exp(np.minimum(-0.5 * se * se - _HALF_LOG_2PI - lp, 30.0)),
-                         np.abs(se) + 1.0)
-        K = np.clip(lam * (lam + se), 0.0, 1.0)
+        lp, lam, K = _probit_sign_terms(s * e)
         g = np.zeros((I, 3))
         H = np.zeros((I, 3, 3))
         if c is None:
             loglik, w, E, X = lp, 1.0, K, None
         else:
             l0, l1 = log_expit(gam_), log_expit(-gam_)     # log c, log(1 - c)
-            loglik = np.where(ones, np.logaddexp(l0[col_idx], l1[col_idx] + lp),
-                              l1[col_idx] + lp)
-            # w: probability that the response came from the ability process
-            w = np.where(ones, np.exp(l1[col_idx] + lp - loglik), 1.0)
+            loglik, w = _guessing_mixture(ones, lp, l0[col_idx], l1[col_idx])
             missing = np.where(ones, w * (1.0 - w), 0.0)
             E, X = K * w - missing * lam * lam, missing * lam
         score = s * lam * w                                # d loglik / d eta
@@ -1826,6 +1870,162 @@ def _mh_items_collapsed(
     if c is not None:
         c_out = np.where(accepted, expit(q_new[:, 2]), c)
     return a_out, b_out, c_out, accepted
+
+
+def _trait_step_blocks(own_dims, D, estimated_blocks, corr):
+    """[(dims, given)] for the trait step.
+
+    ``own_dims`` are the dimensions it may move.  Two dimensions are linked
+    when their correlation is estimated together (``estimated_blocks``) or is a
+    nonzero entry of the fixed matrix ``corr``; each connected set of
+    dimensions gives one block, with the members it may not move as ``given``.
+    """
+    linked = np.atleast_2d(np.asarray(corr, dtype=np.float64)) != 0.0
+    for b_ in estimated_blocks:
+        linked[np.ix_(b_, b_)] = True
+    blocks, seen = [], set()
+    for d in range(D):
+        if d in seen:
+            continue
+        group, todo = {d}, [d]
+        while todo:
+            for e in np.flatnonzero(linked[todo.pop()]):
+                if int(e) not in group:
+                    group.add(int(e))
+                    todo.append(int(e))
+        seen |= group
+        own = sorted(group & set(own_dims))
+        if own:
+            blocks.append((own, sorted(group - set(own_dims))))
+    return blocks
+
+
+def _trait_cells(k, node_model, y, row_idx, col_idx, a, b, c, offset):
+    """The responses of one probit node, as _mh_traits_collapsed reads them.
+
+    k is the position of the node's trait in the block.  Returns one group of
+    cells for binary items and one for ordered items (a mixed node has both).
+    Each cell carries its person (row), its slope (or None), and ``core``, the
+    part of theta + core that does not depend on theta.  Binary cells have the
+    sign of the response, ordered cells the two cut points around it.
+    """
+    I = y.shape[1]
+
+    def shared(row, col):
+        return dict(k=k, row=row, a=None if a is None else np.asarray(a, dtype=np.float64)[col],
+                    core=np.zeros(len(row)) if offset is None else offset[row, col])
+
+    def binary(row, col, loc):
+        ones = y[row, col] == 1
+        cells = shared(row, col)
+        cells.update(core=cells["core"] - loc[col], ones=ones, s=np.where(ones, 1.0, -1.0),
+                     log_c=None if c is None else np.log(c)[col],
+                     log_1mc=None if c is None else np.log1p(-np.asarray(c))[col])
+        return cells
+
+    def ordered(row, col, tau):
+        cuts = np.column_stack([np.full(I, -np.inf), tau, np.full(I, np.inf)])
+        m = y[row, col].astype(np.intp)
+        return dict(shared(row, col), lo=cuts[col, m], hi=cuts[col, m + 1])
+
+    if isinstance(b, NodeBParams):
+        loc, tau = np.zeros(I), np.zeros((I, b.M_poly - 1))
+        loc[b.bin_idx], tau[b.poly_idx] = b.b_binary, b.b_poly
+        poly = np.zeros(I, dtype=bool)
+        poly[b.poly_idx] = True
+        at = poly[col_idx]
+        return [binary(row_idx[~at], col_idx[~at], loc), ordered(row_idx[at], col_idx[at], tau)]
+    b = np.asarray(b, dtype=np.float64)
+    return [ordered(row_idx, col_idx, b) if node_model.n_outcomes > 2
+            else binary(row_idx, col_idx, b)]
+
+
+def _mh_traits_collapsed(theta, prec, lin, cells, rng):
+    """Metropolis-Hastings step on the traits of every person, with the latent
+    responses (and the 3PL guessing indicators) integrated out.
+
+    The counterpart of _mh_items_collapsed for persons.  Given Z, one response
+    carries a^2 units of information about theta; the response itself carries
+    much less when it was easy to predict.  A person who answers every item of
+    a node alike keeps a few percent of it, and the draw of theta given Z then
+    moves in steps that are far too small.
+
+    The G traits of a block (correlated a priori) move together, person by
+    person: target p(theta_p | the responses, items, coefficients), proposal
+    one Newton step plus multivariate-t noise.  The curvature is the observed
+    information in eta plus the prior precision; at 3PL cells, where the
+    former can be negative, a person whose total is small uses the
+    complete-data information instead.  The caller must redraw U and Z of
+    every node of these traits before anything reads them.
+
+    Parameters
+    ----------
+    theta : ndarray [P, G]
+    prec  : ndarray [G, G], prior precision of a person's G traits, given that
+            person's other traits
+    lin   : ndarray [P, G] or None, its linear term (precision times mean)
+    cells : list of cell groups from _trait_cells
+    rng   : numpy Generator
+
+    Returns
+    -------
+    theta_new : ndarray [P, G];  accepted : boolean ndarray [P]
+    """
+    P, G = theta.shape
+    df = _ITEM_STEP_DF
+
+    def geometry(q):
+        """Log target, Newton step and Cholesky factor of the curvature at q."""
+        prior_slope = -(q @ prec)
+        lt = 0.5 * (prior_slope * q).sum(axis=1)
+        g = prior_slope
+        if lin is not None:
+            lt = lt + (lin * q).sum(axis=1)
+            g = g + lin
+        H = np.repeat(np.asarray(prec, dtype=np.float64)[None], P, axis=0)
+        for cl in cells:
+            row, k, a = cl["row"], cl["k"], cl["a"]
+            e = q[row, k] + cl["core"]
+            if a is not None:
+                e = a * e
+            missing = None
+            if "s" in cl:
+                loglik, lam, info = _probit_sign_terms(cl["s"] * e)
+                if cl["log_c"] is not None:
+                    loglik, w = _guessing_mixture(cl["ones"], loglik, cl["log_c"], cl["log_1mc"])
+                    missing = np.where(cl["ones"], w * (1.0 - w), 0.0) * lam * lam
+                    lam, info = lam * w, info * w
+                slope = cl["s"] * lam
+            else:
+                lo, hi = (cl["lo"], cl["hi"]) if a is None else (a * cl["lo"], a * cl["hi"])
+                loglik, slope, info = _probit_interval_terms(lo - e, hi - e)
+            a2 = 1.0 if a is None else a * a
+            kept = np.bincount(row, weights=info * a2, minlength=P)
+            if missing is not None:
+                observed = kept - np.bincount(row, weights=missing * a2, minlength=P)
+                kept = np.where(observed > 0.2 * kept, observed, kept)
+            lt = lt + np.bincount(row, weights=loglik, minlength=P)
+            g[:, k] += np.bincount(row, weights=slope if a is None else slope * a, minlength=P)
+            H[:, k, k] += kept
+        L = np.linalg.cholesky(H)
+        return lt, np.linalg.solve(H, g[:, :, None])[:, :, 0], L
+
+    def log_q(x, q_from, newton, L):
+        """t log density of proposing x from q_from (up to a constant)."""
+        r = np.einsum("ikj,ik->ij", L, x - q_from - newton)
+        return (np.log(np.einsum("ijj->ij", L)).sum(axis=1)
+                - 0.5 * (df + G) * np.log1p((r * r).sum(axis=1) / df))
+
+    q = np.asarray(theta, dtype=np.float64)
+    lt, newton, L = geometry(q)
+    noise = rng.standard_normal((P, G))
+    noise /= np.sqrt(rng.chisquare(df, P) / df)[:, None]
+    q_new = q + newton + np.linalg.solve(np.swapaxes(L, 1, 2), noise[:, :, None])[:, :, 0]
+    lt_new, newton_new, L_new = geometry(q_new)
+    log_ratio = (lt_new - lt + log_q(q, q_new, newton_new, L_new)
+                 - log_q(q_new, q, newton, L))
+    accepted = np.log(rng.uniform(size=P)) < log_ratio
+    return np.where(accepted[:, None], q_new, q), accepted
 
 
 # ===========================================================================
@@ -3213,6 +3413,12 @@ def run_chain(
         d for d in range(D)
         if all(dispatch[_r].is_augmentable for _r in dim_to_nodes[d])
     ]
+    # Blocks of the trait step (_mh_traits_collapsed): the dimensions whose
+    # nodes all have a latent response, split so that dimensions with no prior
+    # correlation are accepted on their own.  Each block comes with the other
+    # dimensions it is correlated with (logit ones), which it conditions on.
+    _trait_blocks = _trait_step_blocks(
+        gibbs_owned_dims, D, _th_blocks if is_estimated_corr else [], params["corr_matrix"])
 
     _warn_redundant_intercepts(cov_index, data, _b_groups_chk, _b_mean_free, _bnode2g_chk,
                                dim_to_nodes)
@@ -3329,6 +3535,34 @@ def run_chain(
             return N_, S_
 
 
+        # Covariate offsets of every node; nothing below changes a coefficient
+        # or a covariate value before the node loop ends.
+        _offsets = [_node_offset(r, params, cov_index, data) for r in range(R)]
+
+        # === Traits of probit nodes, with Z and U integrated out ===========
+        # First in the iteration, because Z does not follow this move: each
+        # node below redraws its U and Z before anything reads them.
+        for own, given in _trait_blocks:
+            both = own + given
+            prec_ = np.linalg.inv(np.atleast_2d(_theta_Sigma())[np.ix_(both, both)])
+            G_ = len(own)
+            lin_ = None
+            if given:
+                lin_ = -(np.column_stack([params["theta"][d_] for d_ in given])
+                         @ prec_[G_:, :G_])
+            cells = [cl for k_, d_ in enumerate(own) for r in dim_to_nodes[d_]
+                     for cl in _trait_cells(
+                         k_, node_models[r], data.Y_star[r], data.row_idx[r], data.col_idx[r],
+                         params["a"][a_node_to_g[r]] if a_node_to_g[r] is not None else None,
+                         params["b"][b_node_to_g[r]],
+                         params["c"][c_node_to_g[r]] if dispatch[r].has_guessing else None,
+                         _offsets[r])]
+            th_new, _ = _mh_traits_collapsed(
+                np.column_stack([params["theta"][d_] for d_ in own]),
+                prec_[:G_, :G_], lin_, cells, rng)
+            for k_, d_ in enumerate(own):
+                params["theta"][d_] = th_new[:, k_]
+
         # --- Per-node updates ---
         for d_info in dispatch:
             r = d_info.r
@@ -3356,7 +3590,7 @@ def run_chain(
             # at this node, _node_offset returns None and all downstream
             # paths are identical to the pre-covariate code. Single source of
             # truth shared with the residualization offset below.
-            _offset = _node_offset(r, params, cov_index, data)
+            _offset = _offsets[r]
 
             # ----------------------------------------------------------
             # Items of a binary probit node, with Z (and U) integrated out

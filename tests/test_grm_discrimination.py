@@ -21,7 +21,7 @@ import warnings
 
 import numpy as np
 import pytest
-from scipy.stats import norm
+from scipy.stats import chi2, norm
 
 import irtree
 from irtree import gibbs_samplers as gs
@@ -208,8 +208,10 @@ def test_joint_path_agrees_with_the_mh_path():
     z = (mj - mm) / np.sqrt(sj ** 2 + sm ** 2)
     for prefix in ("a_", "b_", "kappa_", "theta_"):
         idx = [i for i, n in enumerate(names) if n.startswith(prefix)]
-        if len(idx) > 2:      # for the single kappa, |z| > 1.6 has probability 0.11 by chance
-            assert np.sqrt(np.mean(z[idx] ** 2)) < 1.6, (prefix, z[idx])
+        # Two correct samplers exceed this limit once in 10,000 runs.  A fixed 1.6
+        # is exceeded in 2% of them with 5 slopes.
+        limit = max(1.6, np.sqrt(chi2.ppf(0.9999, len(idx)) / len(idx)))
+        assert np.sqrt(np.mean(z[idx] ** 2)) < limit, (prefix, z[idx])
         assert np.max(np.abs(z[idx])) < 4.5, (prefix, z[idx])
     # theta is exact on the joint path and MH on the other.
     assert "theta_mh_0" not in rj[0].accept_rates

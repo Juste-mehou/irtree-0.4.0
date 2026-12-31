@@ -6,6 +6,18 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (slow mixing of traits at probit nodes)
+- The trait of a person whose answers were easy to predict barely moved: all items
+  right, or no rapid guess at a disengagement node, which can be most persons. With
+  6.6% rapid guesses, the slowest trait was worth 14 of 4,000 draws, the trait
+  correlation 107 and the effect of a person covariate on disengagement 239. Each
+  iteration now first moves the traits of every person with the latent responses
+  integrated out (full conditionals §5.5). This covers every dimension whose nodes
+  are all probit (Rasch, 2PL, 3PL, graded response, mixed), with correlated traits,
+  covariates and shared parameters.
+- Fits take longer again, about 1.4 times as long in the cases measured. The same
+  seed gives different draws than before.
+
 ### Fixed (item coefficients at mixed nodes)
 - At a node with both binary and ordered items, the coefficient of an item
   covariate barely moved, so chains of any usual length disagreed (#30). The step
