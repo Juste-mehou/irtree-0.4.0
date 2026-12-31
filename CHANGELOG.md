@@ -6,6 +6,21 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed (posterior predictive checks: three statistics, 95% intervals)
+- `fit.ppmc()` keeps one statistic per assumption: `biserial` (discriminations),
+  `mantel_haenszel` (local dependence) and `category_counts` (trait distribution),
+  with the summaries `biserial_sd` and `category_counts_chisq`. `odds_ratio` and
+  `odds_ratio_between` are removed. Nothing built in checks the correlation between
+  dimensions any more; pass your own `statistic` for that.
+- `print(check)` counts the observed values outside the 95% interval of the
+  replicated ones (it counted differences beyond 2 SDs) and the differences beyond
+  3 SDs. The category counts use the interval only.
+- `rep_lo` and `rep_hi` in `check.table()` are the 95% limits (they were 90%).
+- Plots show the 90% and 95% intervals. A filled circle is an observed value
+  outside the 95% interval, and the legend says so. The matrix of item pairs has
+  five steps, red where the observed value is above the model, and crosses out the
+  pairs that could not be computed.
+
 ### Fixed (slow mixing of the common scale of traits and slopes)
 - Multiplying traits and locations by a constant and dividing the slopes by it
   changes no likelihood, and nothing in the sampler moved that constant, so all
