@@ -131,6 +131,20 @@ All notable changes to `irtree` are documented here. The format follows
   too negative for the number of members, and a trait matrix that is not 0 between
   `theta_corr` blocks are refused. A matrix given as a nested list is now checked.
 
+### Fixed (reading data)
+- A missing code stored as text in a covariate table was read as a value: "99"
+  became 99, counted as observed, without a warning. This began with the previous
+  change to missing codes (below). It concerns covariate columns read as text, or
+  with text and numbers mixed; numeric columns and responses were right. A code now
+  matches a value that is equal to it as written or as a number, and empty text is
+  missing. Refit models with such covariates.
+- `load_data` and `expand_data` accept pandas' nullable types (`Int64`, for example)
+  with missing values.
+- A response that is not a whole number, such as 2.5, is refused. It was cut to 2.
+- A formula with `center()`, `standardize()` or `bs()` on a covariate with missing
+  values now says that these functions do not skip them, and what to use instead. A
+  column that does not hold numbers is named in the error.
+
 ### Fixed (missing codes in covariates)
 - `load_data` looks for `covariate_missing_codes` in the tables as given. It looked
   after formulas, centering and scaling, so `C(g)` made a category of the code 99,

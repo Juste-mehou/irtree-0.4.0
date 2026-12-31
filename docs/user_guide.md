@@ -168,7 +168,7 @@ m_long = (irtree.IRTree(tree=irtree.disengagement_tree())
 | Argument | Default | Meaning |
 |---|---|---|
 | `categories_start` | none, required | 1 if the categories are coded 1 to K, 0 if coded 0 to K−1. There is no default because a wrong value can shift every response by one category without an error |
-| `missing_codes` | `(99,)` | codes for a missing response. Empty cells are always missing |
+| `missing_codes` | `(99,)` | codes for a missing response, as numbers or as text: 99 also stands for "99" in a table read as text. Empty cells are always missing |
 | `covariate_missing_codes` | `(99,)` | the same for covariates. The codes are looked for in the tables as given, before formulas, `center` and `scale` |
 | `center`, `scale` | `False` | `True` for every column that is not constant, or a dictionary such as `{"X": ["escs"], "Q": True}` |
 | `formulas` | none | patsy formulas per kind, such as `{"X": "C(gender) + escs"}` |
@@ -176,13 +176,16 @@ m_long = (irtree.IRTree(tree=irtree.disengagement_tree())
 | `verbose` | `True` | reports rows that match no response, and units with no covariate row |
 
 **Missing responses** do not enter the likelihood. This is appropriate when they
-are missing at random; otherwise, model them as a category of the tree.
+are missing at random; otherwise, model them as a category of the tree. A response
+that is not a whole number, such as 2.5, is refused.
 
 **Missing covariate values** are parameters, drawn at each iteration. Their
 default N(0, 1) prior suits standardized covariates, so use `center` and `scale`
 for covariates with missing values. A missing value in a categorical term of a
 formula, such as `C(group)`, is refused: give missing values a category of their
-own in the table, or leave the term out.
+own in the table, or leave the term out. Functions of a formula that use the whole
+column, such as `center(x)` or `bs(x, df=4)`, do not skip missing values and are
+refused as well: use `center` and `scale`, or add the finished column to the table.
 
 **Intercepts.** No intercept column is needed: the estimated location mean of
 each location group is its intercept (Section 6). Centering is optional. It only

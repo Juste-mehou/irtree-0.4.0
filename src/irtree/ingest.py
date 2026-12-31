@@ -49,6 +49,7 @@ Both canonicalize to the same arrays and the same ``PreparedData``.
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Union
 
@@ -116,11 +117,26 @@ def _first_seen(values) -> list:
 
 
 # ===========================================================================
-# Optional formula expansion (patsy)
+# Missing codes and numbers, in the tables as read
 # ===========================================================================
 
-def _recode_missing(df: pd.DataFrame, columns: Sequence[str], codes: tuple) -> pd.DataFrame:
-    """Replace every missing code in the covariate ``columns`` by NaN.
+def _coded_missing(column: pd.Series, codes: Sequence) -> pd.Series:
+    """True where a value is a missing code, or text that is empty or "nan".
+
+    A value and a code match when they are equal as written or equal as
+    numbers: a table read as text holds "99" (or "99.0", or " 99") where
+    another holds 99, and the code itself may be given in either form.
+    """
+    numbers = pd.to_numeric(pd.Series(list(codes), dtype=object), errors="coerce").dropna()
+    if pd.api.types.is_numeric_dtype(column):
+        return column.isin(numbers)
+    value = column.astype(object)
+    return (value.isin(list(codes)) | pd.to_numeric(value, errors="coerce").isin(numbers)
+            | value.map(lambda v: isinstance(v, str) and v.strip().lower() in ("", "nan")).astype(bool))
+
+
+def _recode_missing(df: pd.DataFrame, columns: Sequence[str], codes: Sequence) -> pd.DataFrame:
+    """Replace every missing code in ``columns`` by NaN (see _coded_missing).
 
     Done on the tables as read, before formulas, centering and scaling: a code
     means "missing" only in the raw values.  Later, a formula would treat it
@@ -128,13 +144,40 @@ def _recode_missing(df: pd.DataFrame, columns: Sequence[str], codes: tuple) -> p
     chance.  Id columns are never touched.
     """
     codes = [c for c in codes if not pd.isna(c)]
-    hit = [c for c in columns if codes and df[c].isin(codes).any()]
-    if not hit:
+    hits = {c: _coded_missing(df[c], codes) for c in columns}
+    hits = {c: hit for c, hit in hits.items() if hit.any()}
+    if not hits:
         return df
     df = df.copy()
-    for c in hit:
-        df[c] = df[c].mask(df[c].isin(codes))
+    for c, hit in hits.items():
+        df[c] = df[c].mask(hit)
     return df
+
+
+def _to_float(df: pd.DataFrame, label: str, advice: str) -> np.ndarray:
+    """The values of a table as floats: missing ones (NaN, None, the NA of
+    pandas' nullable types) are NaN, and numbers stored as text are numbers."""
+    out = np.empty(df.shape, order="F")          # filled and summed by column
+    for j, name in enumerate(df.columns):
+        column = df.iloc[:, j]
+        if not pd.api.types.is_numeric_dtype(column):
+            try:
+                column = pd.to_numeric(column.astype(object))
+            except (ValueError, TypeError) as exc:
+                raise ValueError(f"{label}: column {name!r} must hold numbers. {exc}. {advice}") from exc
+        out[:, j] = column.to_numpy(dtype=float, na_value=np.nan)
+    return out
+
+
+_RESPONSE_ADVICE = ("Responses are numeric category codes; recode categories stored as words to "
+                    "integers, and list the codes for missing responses in missing_codes.")
+_COVARIATE_ADVICE = ("Use a formula such as C(name) for a categorical covariate, and list the codes "
+                     "for missing values in covariate_missing_codes.")
+
+
+# ===========================================================================
+# Optional formula expansion (patsy)
+# ===========================================================================
 
 
 def _refuse_missing_categories(design_info, df: pd.DataFrame, label: str) -> None:
@@ -161,6 +204,22 @@ _MISSING_CATEGORY = (
     "missing values a category of their own in the table (for example 'unknown'), or remove the "
     "term from the formula.")
 
+_WHOLE_COLUMN = (
+    "{label}: {term!r} has no value in any row. Functions that use a whole column, such as "
+    "center(), standardize() and bs(), do not skip missing values (here: {columns}). Use the "
+    "center= and scale= arguments, which do, or add the finished column to the table.")
+
+
+def _partly_missing(text: str, df: pd.DataFrame) -> str:
+    """The columns of ``df`` that ``text`` names and that have some, but not
+    only, missing values: "'x' (1 of 4)"."""
+    found = []
+    for c in df.columns:
+        n = int(df[c].isna().sum())
+        if 0 < n < len(df) and re.search(rf"(?<![\w.]){re.escape(str(c))}(?!\w)", text):
+            found.append(f"{c!r} ({n} of {len(df)})")
+    return ", ".join(found)
+
 
 def _expand_formula(
     df: pd.DataFrame,
@@ -177,7 +236,9 @@ def _expand_formula(
     dropped, so persons/items/cells with a missing covariate survive as NaN
     rows for the sampler to impute. Caveat: a missing value in a CATEGORICAL
     term cannot be dummy-coded and raises; encode categorical missingness
-    explicitly (an explicit level) or pre-expand that factor.  Missing codes
+    explicitly (an explicit level) or pre-expand that factor.  A function of
+    the whole column (center(), standardize(), bs(), ...) returns nothing but
+    NaN once one value is missing, or stops; this raises too.  Missing codes
     are NaN by the time a formula sees them (_recode_missing).
 
     The intercept that patsy adds to each formula is dropped by default
@@ -209,7 +270,14 @@ def _expand_formula(
             raise ValueError(_MISSING_CATEGORY.format(
                 label=label, term=formula, n="missing values")) from exc
         raise
+    except ValueError as exc:                   # cr(), cc() and te() stop on NaN
+        if columns := _partly_missing(formula, df):
+            raise ValueError(_WHOLE_COLUMN.format(label=label, term=formula, columns=columns)) from exc
+        raise
     _refuse_missing_categories(design.design_info, df, label)
+    for term in design.columns[design.isna().all().to_numpy()]:
+        if columns := _partly_missing(term, df):
+            raise ValueError(_WHOLE_COLUMN.format(label=label, term=term, columns=columns))
     if drop_intercept and "Intercept" in design.columns:
         design = design.drop(columns=["Intercept"])
     return design
@@ -223,6 +291,7 @@ def _responses_wide(
     df: pd.DataFrame,
     person_id: str,
     item_columns: Sequence[str] | None = None,
+    codes: Sequence = (),
 ) -> tuple[np.ndarray, list, list]:
     """Wide responses: one row per person, headers are item ids.
 
@@ -250,9 +319,8 @@ def _responses_wide(
     person_order = _first_seen(df[person_id])
     item_order   = list(item_cols)              # item ids ARE the headers (first-seen = left→right)
 
-    Y_df = df.set_index(person_id).loc[person_order, item_cols]
-    Y    = _to_float(Y_df.to_numpy(), "responses")
-    return Y, person_order, item_order
+    Y_df = _recode_missing(df, item_cols, codes).set_index(person_id).loc[person_order, item_cols]
+    return _to_float(Y_df, "responses", _RESPONSE_ADVICE), person_order, item_order
 
 
 def _responses_long(
@@ -260,6 +328,7 @@ def _responses_long(
     person_id: str,
     item_id: str,
     response_col: str,
+    codes: Sequence = (),
 ) -> tuple[np.ndarray, list, list]:
     """Long responses: (person_id, item_id, response) triples."""
     _require_columns(df, [person_id, item_id, response_col], "responses (long)")
@@ -275,21 +344,12 @@ def _responses_long(
     person_order = _first_seen(df[person_id])
     item_order   = _first_seen(df[item_id])
 
-    piv = df.pivot(index=person_id, columns=item_id, values=response_col)
-    piv = piv.reindex(index=person_order, columns=item_order)
-    Y   = _to_float(piv.to_numpy(), "responses")
+    values = _to_float(_recode_missing(df, [response_col], codes)[[response_col]],
+                       "responses", _RESPONSE_ADVICE)
+    piv = df[[person_id, item_id]].assign(**{response_col: values[:, 0]}).pivot(
+        index=person_id, columns=item_id, values=response_col)
+    Y = piv.reindex(index=person_order, columns=item_order).to_numpy(dtype=float)
     return Y, person_order, item_order
-
-
-def _to_float(arr: np.ndarray, label: str) -> np.ndarray:
-    try:
-        return arr.astype(float)
-    except (ValueError, TypeError) as exc:
-        raise ValueError(
-            f"{label}: values must be numeric category codes (missing may be "
-            f"NaN or a sentinel). Could not convert to float. If your "
-            f"categories are strings, recode them to integers first."
-        ) from exc
 
 
 # ===========================================================================
@@ -418,8 +478,7 @@ def _process_person(
 
     design = design.reindex(person_order)       # NaN rows for absent persons
     names  = tuple(str(c) for c in design.columns)
-    X      = design.to_numpy(dtype=float)
-    return X, names
+    return _to_float(design, "person_covariates", _COVARIATE_ADVICE), names
 
 
 def _process_item(
@@ -451,8 +510,7 @@ def _process_item(
 
     design = design.reindex(item_order)
     names  = tuple(str(c) for c in design.columns)
-    Q      = design.to_numpy(dtype=float)
-    return Q, names
+    return _to_float(design, "item_covariates", _COVARIATE_ADVICE), names
 
 
 def _process_cell(
@@ -504,7 +562,8 @@ def _process_cell(
         raise ValueError("cell_covariates: no covariate columns found besides the ids.")
 
     # Pivot each covariate column to [P, I], then stack to [P, I, K_w].
-    keyed = pd.concat([keys, design.reset_index(drop=True)], axis=1)
+    design = pd.DataFrame(_to_float(design, "cell_covariates", _COVARIATE_ADVICE), columns=design.columns)
+    keyed = pd.concat([keys, design], axis=1)
     planes = []
     for name in design.columns:
         piv = keyed.pivot(index=person_id, columns=item_id, values=name)
@@ -664,12 +723,15 @@ def load_data(
     categories_start : int
         Required (no default): 1 if responses are coded 1..K, 0 if 0..K-1.
         Forwarded to ``expand_data``, which explains why it has no default.
-    missing_codes : forwarded to ``expand_data``.
+    missing_codes : tuple
+        Code(s) for a missing response.  Empty cells are always missing.  A
+        code matches a value that is equal to it as written or as a number,
+        so 99 also stands for "99" in a table read as text.
     covariate_missing_codes : tuple
-        Sentinel(s) treated as missing in X/Q/W (NaN is always missing).
-        They are looked for in the tables as given, before any formula,
-        centering or scaling.  A categorical term with missing values is
-        refused.
+        The same for X/Q/W.  The codes are looked for in the tables as given,
+        before any formula, centering or scaling.  A categorical term with
+        missing values is refused, and so is a function of the whole column,
+        such as ``center(x)``, on a column with missing values.
     center : bool or dict
         Subtract the mean of each covariate after alignment.  Not needed for
         unbiased effects while the location means are estimated (the default);
@@ -724,7 +786,7 @@ def load_data(
             resp_df, person_id, item_id, response_col, roles, covariate_missing_codes
         )
         Y, person_order, item_order = _responses_long(
-            resp_long, person_id, item_id, response_col
+            resp_long, person_id, item_id, response_col, missing_codes
         )
         person_covariates = X_df
         item_covariates   = Q_df
@@ -736,10 +798,10 @@ def load_data(
                                 and response_col in resp_df.columns) else "wide"
         if layout == "wide":
             Y, person_order, item_order = _responses_wide(
-                resp_df, person_id, item_columns=item_columns)
+                resp_df, person_id, item_columns=item_columns, codes=missing_codes)
         elif layout == "long":
             Y, person_order, item_order = _responses_long(
-                resp_df, person_id, item_id, response_col
+                resp_df, person_id, item_id, response_col, missing_codes
             )
         else:
             raise ValueError(
@@ -773,9 +835,9 @@ def load_data(
             covariate_missing_codes,
         )
 
-    # From here on a missing covariate value is NaN and nothing else: the
-    # codes were recoded in the tables as read (_recode_missing), and a
-    # formula, centered or scaled value may equal a code by chance.
+    # From here on a missing value is NaN and nothing else: the codes were
+    # recoded in the tables as read (_recode_missing), and a formula, centered
+    # or scaled value may equal a code by chance.
 
     # ---- Optional centering and scaling (independent) ----------------------
     from irtree.data_prep import _transform_covariates, expand_data
@@ -833,7 +895,7 @@ def load_data(
     return expand_data(
         Y, spec,
         categories_start=categories_start,
-        missing_codes=missing_codes,
+        missing_codes=(),
         X=X, Q=Q, W=W,
         X_missing_codes=(), Q_missing_codes=(), W_missing_codes=(),
         X_names=X_names, Q_names=Q_names, W_names=W_names,

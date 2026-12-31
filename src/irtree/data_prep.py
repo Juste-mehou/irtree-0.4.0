@@ -174,20 +174,46 @@ class PreparedData(NamedTuple):
 # Internal helpers
 # ===========================================================================
 
-def _build_observed(Y: np.ndarray, missing_codes: tuple) -> np.ndarray:
-    """Build [P, I] boolean observed mask from Y and missing_codes."""
-    P, I = Y.shape
-    is_nan = np.zeros((P, I), dtype=bool)
+def _as_float(values, label: str) -> np.ndarray:
+    """Array-like ``values`` as a float array.  None, and the NA of pandas'
+    nullable types, become NaN; numbers stored as text become numbers."""
+    if type(values).__module__.startswith("pandas"):
+        values = values.to_numpy(dtype=object, na_value=np.nan)
     try:
-        is_nan = np.isnan(Y.astype(float))
-    except (ValueError, TypeError):
-        pass
+        return np.array(values, dtype=float)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{label} must hold numbers, with NaN or a missing code for a missing "
+                         f"value: {exc}.") from exc
 
-    is_sentinel = np.zeros((P, I), dtype=bool)
-    for code in missing_codes:
-        is_sentinel |= (Y == code)
 
-    return ~(is_nan | is_sentinel)
+def _is_code(values: np.ndarray, codes) -> np.ndarray:
+    """True where a float array holds a missing code.  A code may be given as
+    text ("99"); one that is not a number matches nothing."""
+    hit = np.zeros(values.shape, dtype=bool)
+    for code in codes:
+        try:
+            hit |= values == float(code)
+        except (TypeError, ValueError):
+            pass
+    return hit
+
+
+_WHOLE_TOLERANCE = 1e-6      # a response this close to a whole number is that number
+
+
+def _whole_responses(Y: np.ndarray, observed: np.ndarray) -> np.ndarray:
+    """The responses rounded to whole numbers; one that is not whole raises."""
+    whole = np.rint(Y)
+    with np.errstate(invalid="ignore"):                         # inf - inf
+        broken = observed & ~(np.abs(Y - whole) <= _WHOLE_TOLERANCE)
+    if broken.any():
+        values = np.unique(Y[broken])
+        shown = ", ".join(f"{v:g}" for v in values[:5]) + (", ..." if len(values) > 5 else "")
+        raise ValueError(
+            f"Responses are category numbers, so they must be whole; found {shown} in "
+            f"{int(broken.sum())} cell(s). Recode these responses, or list the value in "
+            f"missing_codes if it stands for a missing one.")
+    return whole
 
 
 def _print_missing_message(
@@ -240,7 +266,7 @@ def _process_covariate(
         Number of units with at least one missing feature value.
     """
     n_leading = len(expected_leading)
-    cov_f = np.asarray(cov, dtype=float)
+    cov_f = _as_float(cov, label)
     if cov_f.ndim == n_leading:
         cov_f = cov_f[..., np.newaxis]
     for dim, (got, want, name) in enumerate(
@@ -252,14 +278,7 @@ def _process_covariate(
                 f"{dim} ({name}) to be {want}."
             )
     K = cov_f.shape[-1]
-    is_nan = np.isnan(cov_f)
-    is_sentinel = np.zeros_like(is_nan)
-    for code in missing_codes:
-        try:
-            is_sentinel |= (cov_f == float(code))
-        except (ValueError, TypeError):
-            pass
-    is_missing_cell = is_nan | is_sentinel            # [..., K] per-feature mask
+    is_missing_cell = np.isnan(cov_f) | _is_code(cov_f, missing_codes)   # [..., K] per-feature mask
     feature_observed_out = ~is_missing_cell           # [..., K]
     observed_out = ~np.any(is_missing_cell, axis=-1)  # [...] row-level mask
     all_missing_col = np.all(is_missing_cell.reshape(-1, K), axis=0)
@@ -376,6 +395,7 @@ def expand_data(
     Y : array-like [P, I]
         Raw response matrix.  Integer or float.  Missing values are
         represented by ``np.nan`` or any value in ``missing_codes``.
+        A value more than 1e-6 away from a whole number is refused.
     spec : IRTreeSpec
         Tree specification from ``tree_spec.py``.
     categories_start : int
@@ -432,7 +452,7 @@ def expand_data(
     # ----------------------------------------------------------------
     # 0. Input validation
     # ----------------------------------------------------------------
-    Y = np.asarray(Y)
+    Y = _as_float(Y, "Y")
     if Y.ndim != 2:
         raise ValueError(
             f"Y must be a 2-D array; got shape {Y.shape}."
@@ -468,18 +488,15 @@ def expand_data(
     # ----------------------------------------------------------------
     # 1. Build observed mask and shift categories
     # ----------------------------------------------------------------
-    observed = _build_observed(Y, missing_codes)   # [P, I] bool
-
-    # Safe shift: convert to float first so we can detect NaN
-    Y_f = Y.astype(float)
-    Y_shifted = Y_f - categories_start   # 0-based internally
+    observed = ~(np.isnan(Y) | _is_code(Y, missing_codes))       # [P, I] bool
+    Y_shifted = _whole_responses(Y, observed) - categories_start  # 0-based internally
 
     # ----------------------------------------------------------------
     # 2. Validate range on observed cells only
     # ----------------------------------------------------------------
     obs_vals = Y_shifted[observed]
     if len(obs_vals) > 0:
-        invalid = (obs_vals < 0) | (obs_vals > K - 1) | np.isnan(obs_vals)
+        invalid = (obs_vals < 0) | (obs_vals > K - 1)
         if np.any(invalid):
             bad_vals = np.unique(obs_vals[invalid]).tolist()
             raise ValueError(
@@ -649,7 +666,7 @@ def _transform_covariates(M, *, center, scale, columns, names, missing_codes,
                           verbose, caller):
     """Shared engine: subtract the mean (center) and/or divide by the standard
     deviation (scale) of the observed values of the selected columns."""
-    A = np.array(M, dtype=float, copy=True)
+    A = _as_float(M, caller)
     one_d = A.ndim == 1
     if one_d:
         A = A[:, None]
@@ -659,8 +676,7 @@ def _transform_covariates(M, *, center, scale, columns, names, missing_codes,
     K = A.shape[-1]
     if names is not None and len(names) != K:
         raise ValueError(f"names has {len(names)} entries but the array has {K} columns.")
-    for code in missing_codes:
-        A[A == code] = np.nan
+    A[_is_code(A, missing_codes)] = np.nan
 
     flat = A.reshape(-1, K)
     n_obs = (~np.isnan(flat)).sum(axis=0)

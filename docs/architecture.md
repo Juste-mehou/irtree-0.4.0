@@ -678,7 +678,7 @@ irtree/                              # repository root
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
 │   ├── conftest.py
-│   └── test_*.py                    # 56 files, one per module or capability
+│   └── test_*.py                    # 57 files, one per module or capability
 ├── notebooks/
 │   └── tests/                       # the inspectable test notebooks (00–50)
 └── replication/                     # the runs behind Sections 6 and 7 of the paper
@@ -783,7 +783,9 @@ PreparedData = NamedTuple(
 | `scale_covariates(M, columns=None, names=None, missing_codes=(99,))` | Divides the selected columns by their standard deviation without centering them (for covariates already centered); same rules and return type |
 | `resolve_covariate_indices(node_models, data, spec, constraints)` | Turns each node's covariate selection into column indices and groups (one β per dimension, κ per b-group, γ per `gamma_shared` group); validates identical declarations across shared parameters (`_group_and_validate`) |
 
-**Missing responses.** `np.nan` or any code in `missing_codes`. The
+**Missing responses.** `np.nan` or any code in `missing_codes`, given as a
+number or as text. Responses are rounded to whole numbers when they are within
+1e-6 of one, and refused otherwise. The
 relevance mask is `T_r = on_path & observed`, the single gate for every
 downstream computation, so no module below `data_prep` needs to know about
 missing responses. Valid under MCAR/MAR; under MNAR excluding cells biases
