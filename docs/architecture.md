@@ -1606,21 +1606,38 @@ detected it less often when half of the responses did not reach the node;
 
 **Difference and SD.** The mean of the replicated values minus the observed one,
 in the units of the statistic, and the SD of the replicated values, over the
-replications where the statistic is defined; missing when it is undefined for the
-observed data or for more than half of the replications. Mantel-Haenszel
-statistics are logarithms, because ratios are skewed; a ratio of 0 is treated as
-undefined, like one with a zero denominator. The summary counts the observed values
+replications where the statistic is finite; missing when it is undefined for the
+observed data, or not finite for more than half of the replications. The summary
+names the elements left out this way, and counts the observed values
 outside the 95% interval of the replicated ones and the differences beyond 3 SDs
 (not for the category counts, whose SD is near 0 when a count is almost always 0). There is no posterior predictive p-value: with
 large samples it reaches 0 or 1 for differences that do not matter, and it does
 not show their size. `check.replicated(name)` returns the values for users who
 want one. No pass or fail label is given.
 
+**Infinite ratios.** Mantel-Haenszel statistics are logarithms, because ratios are
+skewed. When the denominator of the ratio is 0 and its numerator is not, the
+logarithm is infinite: in every bin, the persons who differ on the two items all
+differ in the same direction, or nobody differs. This is the strongest association
+there is, not a missing value (a ratio of 0 is its mirror image). Only a pair for
+which both are 0 is undefined. An infinite observed value has no distance in SDs, so
+the normal quantile Φ⁻¹(p/2) takes its place, with p the share of the replications
+that have the same infinite value: beyond 3 SDs when p is below 0.27%. In the 95%
+interval infinite replications count as the largest values, or the smallest. Adding
+half an observation to every count would avoid the infinite values, but it changes the
+statistic of every pair, and for two items that always agree the value then depends on
+the number of persons.
+
+**Simulations made before.** `ppmc(sims=...)` compares the real data stored in the
+simulations with those of the fit, and `Simulations.fit_id` (a key of the draws) with
+the draws of the fit. It raises an error when either differs, because the checks
+would describe the other fit. Datasets put together by hand have no `fit_id`; only
+their data are compared.
+
 Tests (`tests/test_ppmc.py`): the simulator against the harness simulator;
 each statistic against a direct loop; and data with a known defect (none,
-unequal discriminations, two blocks of items, a trait that is not normal), each
-detected by the statistic that
-targets it.
+unequal discriminations, two blocks of items, two items with identical answers, a
+trait that is not normal), each detected by the statistic that targets it.
 
 **Logistic-equivalent rescaling.** `fit.to_logit()` returns the posterior
 summary with each parameter multiplied by its factor (and a `factor`

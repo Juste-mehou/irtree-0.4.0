@@ -79,6 +79,19 @@ dataset to the next, and so how large a difference has to be to stand out.
 A Mantel-Haenszel statistic is a ratio, so it is reported as a logarithm (0: no
 association), where a difference and an SD make sense.
 
+The ratio is infinite when, in every rest-score bin, the persons who differ on
+the two items all differ in the same direction, or nobody differs (two items with
+identical answers).  That is the strongest association there is, not a missing
+value: its logarithm is inf, and -inf for a ratio of 0.  Very easy or hard items
+can give one by chance, so an infinite value is compared with how often the
+replicated datasets give it too.  It counts as beyond 3 SDs when fewer than
+0.27% of them do, the share beyond 3 SDs in a normal distribution.
+
+An element is left out of the comparison when it has no value in the real data,
+or no finite value in more than half of the replicated datasets: too few persons
+have a rest score, or nearly everyone gives the same answer to an item.  The
+summary names what is left out.
+
 The printed summary counts the elements whose observed value lies outside the
 95% interval of the replicated values, and those whose difference exceeds 3 SDs
 (not for the category counts: a count that is almost always 0 has an SD near 0).
@@ -98,9 +111,11 @@ Sinharay, S., Johnson, M. S., & Stern, H. S. (2006). Posterior predictive
 
 from __future__ import annotations
 
+import hashlib
 import sys
 import time
 import warnings
+from collections import Counter
 from dataclasses import dataclass, field
 
 import numpy as np
@@ -119,6 +134,9 @@ _NOTE = ("difference: replicated mean minus observed value. Negative: the data s
          "replicated datasets. Mantel-Haenszel statistics are logarithms. A value outside the 95% "
          "interval, or beyond 3 SDs, says where to look; it is not a test, and with many items "
          "a few occur by chance. Read patterns, not single values.")
+_LEFT_OUT = ("left out: no value in the real data, or no finite one in most replicated datasets. For "
+             "the biserial and Mantel-Haenszel statistics: too few persons reached the node on "
+             "min_items={} other items, or nearly everyone answers an item alike.")
 
 
 # ===========================================================================
@@ -243,6 +261,9 @@ class Simulations:
     categories_start : int
         Code of the lowest category (0 or 1), as given to the data step.
     person_ids, item_ids : tuple or None
+    fit_id : str or None
+        Identifies the posterior draws that the datasets come from, so that
+        ``ppmc(sims=...)`` can refuse datasets from another fit.
     """
     array:            np.ndarray
     observed:         np.ndarray
@@ -253,6 +274,7 @@ class Simulations:
     item_ids:         tuple | None = field(default=None, repr=False)
     seed:             int | None = None
     missing_code:     int = -1
+    fit_id:           str | None = field(default=None, repr=False)
 
     def __len__(self) -> int:
         return self.array.shape[0]
@@ -333,6 +355,30 @@ def _observed_layout(fit) -> np.ndarray:
     return np.where(cat < 0, np.nan, cat + _start_of(fit.data))
 
 
+def _fit_id(fit) -> str:
+    """A key of the posterior draws of a fit: its parameter names, and the
+    first and last draw of every chain."""
+    key = hashlib.sha256("\n".join(fit.results[0].param_names).encode())
+    for r in fit.results:
+        key.update(np.ascontiguousarray(r.chain[[0, -1]]).tobytes())
+    return key.hexdigest()
+
+
+def _refuse_other_simulations(sims: Simulations, fit) -> None:
+    """Raise when ``sims`` does not come from ``fit``: the data of one fit
+    would be compared with the replications of another."""
+    real = _observed_layout(fit)
+    if (sims.array.shape[1:] != real.shape
+            or not np.array_equal(np.asarray(sims.observed, dtype=float), real, equal_nan=True)):
+        raise ValueError(
+            "sims was simulated from a fit to other data: its responses are not those of this fit. "
+            "Use the datasets that simulate() returns for the fit that you check.")
+    if sims.fit_id is not None and sims.fit_id != _fit_id(fit):
+        raise ValueError(
+            "sims was simulated from another fit to the same data, so the checks would describe that "
+            "fit, not this one. Use the datasets that simulate() returns for the fit that you check.")
+
+
 def simulate(fit, n: int = 1000, seed: int | None = 1) -> Simulations:
     """Replicated datasets from the fitted model, one per posterior draw.
 
@@ -368,7 +414,8 @@ def simulate(fit, n: int = 1000, seed: int | None = 1) -> Simulations:
     return Simulations(array=arr, observed=_observed_layout(fit), draws=rows,
                        categories_start=start, mapping=sim.mapping,
                        person_ids=getattr(fit.data, "person_ids", None),
-                       item_ids=getattr(fit.data, "item_ids", None), seed=seed)
+                       item_ids=getattr(fit.data, "item_ids", None), seed=seed,
+                       fit_id=_fit_id(fit))
 
 
 # ===========================================================================
@@ -415,7 +462,9 @@ def _mantel_haenszel(y1, reach, pairs, bins: int, min_items: int) -> np.ndarray:
     For the pair (i, j), persons who reached the node on both items are
     grouped by the share of 1s among their OTHER reached items, in ``bins``
     equal intervals; the statistic is
-    log(Σ_b n11 n00 / n_b  ÷  Σ_b n10 n01 / n_b).  NaN when either sum is 0.
+    log(Σ_b n11 n00 / n_b  ÷  Σ_b n10 n01 / n_b): inf when only the second sum
+    is 0, -inf when only the first is, NaN when both are (in every bin, one of
+    the two items has a single answer: no information).
     """
     i_all, j_all = pairs
     s, n = y1.sum(axis=1), reach.sum(axis=1)
@@ -438,8 +487,7 @@ def _mantel_haenszel(y1, reach, pairs, bins: int, min_items: int) -> np.ndarray:
         num = (cnt[:, :, 3] * cnt[:, :, 0] / tot).sum(axis=1)
         den = (cnt[:, :, 2] * cnt[:, :, 1] / tot).sum(axis=1)
         with np.errstate(invalid="ignore", divide="ignore"):
-            out[start:start + step] = np.where((num > 0) & (den > 0),
-                                               np.log(num) - np.log(den), np.nan)
+            out[start:start + step] = np.log(num) - np.log(den)     # -inf + inf is NaN
     return out
 
 
@@ -451,6 +499,17 @@ def _category_counts(cat: np.ndarray, K: int) -> np.ndarray:
     for k in range(K):
         out[k] = np.bincount((cat == k).sum(axis=1), minlength=I + 1)
     return out
+
+
+def quantiles(reps: np.ndarray, probs) -> np.ndarray:
+    """Quantiles of the replicated values, [len(probs), E], undefined values
+    left out and infinite ones at the ends of the line."""
+    huge = 1e300
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", RuntimeWarning)           # all-NaN columns
+        q = np.nanquantile(np.clip(reps, -huge, huge), probs, axis=0)
+    # a quantile between a finite and an infinite value is infinite
+    return np.where(np.abs(q) > 1e200, np.copysign(np.inf, q), q)
 
 
 # ===========================================================================
@@ -467,10 +526,11 @@ class _Stat:
     builtin:  bool = True
 
     def moments(self):
-        """Mean and SD of the replicated values, [E] each.  NaN where the
-        observed value, or more than half of the replications, are undefined."""
+        """Mean and SD of the finite replicated values, [E] each.  NaN where
+        the observed value is undefined, or more than half of the replicated
+        ones are undefined or infinite."""
         reps = np.where(np.isfinite(self.reps), self.reps, np.nan)
-        ok = (np.isfinite(self.observed)
+        ok = (~np.isnan(self.observed)
               & (np.isfinite(reps).sum(axis=0) >= max(2, 0.5 * reps.shape[0])))
         with warnings.catch_warnings():
             warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN columns
@@ -478,19 +538,29 @@ class _Stat:
         return np.where(ok, mean, np.nan), np.where(ok, sd, np.nan)
 
     def interval(self):
-        """Limits of the 95% interval of the replicated values, [E] each."""
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN columns
-            return np.nanquantile(self.reps, [0.025, 0.975], axis=0)
+        """Limits of the 95% interval of the replicated values, [E] each.  A
+        limit is infinite when enough of the replicated values are."""
+        return quantiles(self.reps, [0.025, 0.975])
 
     def in_sd(self) -> np.ndarray:
-        """Replicated mean minus observed value, in SDs of the replicated values."""
+        """Replicated mean minus observed value, in SDs of the replicated values.
+
+        An infinite observed value has no distance in SDs.  The normal quantile
+        of half its share among the replicated values stands in for it: near 0
+        when the model gives it often, infinite when it never does.
+        """
+        from scipy.special import ndtri
         mean, sd = self.moments()
         diff = mean - self.observed
         with np.errstate(invalid="ignore", divide="ignore"):
             z = diff / sd
         # replications that never vary: 0 when they equal the observed value
-        return np.where((sd == 0) & np.isclose(diff, 0.0), 0.0, z)
+        z = np.where((sd == 0) & np.isclose(diff, 0.0), 0.0, z)
+        for e in np.flatnonzero(np.isinf(self.observed) & ~np.isnan(mean)):
+            reps = self.reps[:, e]
+            share = (reps == self.observed[e]).sum() / (~np.isnan(reps)).sum()
+            z[e] = np.sign(self.observed[e]) * ndtri(share / 2)
+        return z
 
 
 @dataclass
@@ -541,7 +611,10 @@ class PPMC:
         and SD of the replicated values (``rep_mean``, ``rep_sd``),
         ``difference`` (``rep_mean`` minus ``observed``) and the 95% interval of
         the replicated values (``rep_lo``, ``rep_hi``).  Mantel-Haenszel
-        statistics are logarithms.  ``node`` (1-based) keeps the rows of one node.
+        statistics are logarithms; ``inf`` is the strongest association there
+        is (two items with identical answers have it), ``-inf`` the strongest
+        negative one.  The mean and SD are those of the finite replicated
+        values.  ``node`` (1-based) keeps the rows of one node.
         """
         import pandas as pd
         st = self._get(name)
@@ -562,7 +635,8 @@ class PPMC:
 
         ``observed`` holds one value per element, in the order of
         ``table(name)``; ``replicated`` is datasets by elements.  Values that
-        a dataset does not define are NaN.
+        a dataset does not define are NaN; the logarithm of an infinite ratio is
+        inf, and that of a ratio of 0 is -inf.
         """
         st = self._get(name)
         return st.observed.copy(), st.reps.copy()
@@ -575,20 +649,43 @@ class PPMC:
         lo, hi = st.interval()
         return z, ok, ok & ((st.observed < lo) | (st.observed > hi)), ok & (np.abs(z) > 3)
 
+    def _groups(self, st: _Stat) -> list:
+        """The rows of a statistic in the summary: (node label, its elements)."""
+        if "node" not in st.labels:
+            return [("", np.ones(st.observed.size, dtype=bool))]
+        return [(self._node_label(int(r)), st.labels["node"] == r)
+                for r in np.unique(st.labels["node"])]
+
+    def _remarks(self, compared: dict):
+        """What the counts of the summary do not show, as two lists of lines:
+        pairs that stand out with an infinite ratio or one of 0, and the
+        elements left out.  ``compared``: ``_extreme`` of every statistic."""
+        extreme, left_out = [], []
+        for name, st in self.stats.items():
+            _z, ok, _out, e3 = compared[name]
+            for label, g in self._groups(st):
+                where = f"{name}, node {label}" if label else name
+                for value, what in ((np.inf, "an infinite ratio, the strongest association possible"),
+                                    (-np.inf, "a ratio of 0, the strongest negative association possible")):
+                    pairs = g & e3 & (st.observed == value)
+                    if "item_a" in st.labels and pairs.any():
+                        k = int(pairs.sum())
+                        extreme.append(f"{where}: {k} pair{'s' if k > 1 else ''} with {what}: "
+                                       f"{_name_pairs(st.labels, pairs)}")
+                if (g & ~ok).any():
+                    left_out.append(f"{where}: {_name_left_out(st, g, ok)}")
+        return extreme, left_out
+
     def summary(self) -> str:
         """What stands out, as text (what ``print(check)`` shows)."""
         lines = [f"Posterior predictive checks: {self.n:,} replicated datasets with new "
                  f"traits; {self.n_persons:,} persons, {self.n_items} items", ""]
         head = f"{'statistic':<22}{'node':<24}{'elements':>9}{'outside 95%':>14}{'beyond 3 SD':>14}"
         rows = []
+        compared = {name: self._extreme(st) for name, st in self.stats.items()}
         for name, st in self.stats.items():
-            z, ok, out, e3 = self._extreme(st)
-            if "node" in st.labels:
-                groups = [(self._node_label(int(r)), st.labels["node"] == r)
-                          for r in np.unique(st.labels["node"])]
-            else:
-                groups = [("", np.ones(len(z), dtype=bool))]
-            for label, g in groups:
+            _z, ok, out, e3 = compared[name]
+            for label, g in self._groups(st):
                 # an SD says little about a count that is almost always 0
                 n3 = "-" if name == "category_counts" else int((e3 & g).sum())
                 rows.append(f"{name:<22}{label[:23]:<24}{int((ok & g).sum()):>9}"
@@ -611,7 +708,7 @@ class PPMC:
             if name not in self.stats:
                 continue
             st = self.stats[name]
-            z, ok, _out, e3 = self._extreme(st)
+            z, _ok, _out, e3 = compared[name]
             for r in np.unique(st.labels["node"]):
                 g = e3 & (st.labels["node"] == r)
                 if not g.any():
@@ -628,10 +725,15 @@ class PPMC:
                     for t in top)
                 lines.append(f"{name}, node {self._node_label(int(r))}: items most often in "
                              f"pairs beyond 3 SD: {desc}")
+        extreme, left_out = (self._remarks(compared) if self.n > 1 else
+                             (["Nothing is compared: one dataset has no SD. Use a larger n."], []))
+        lines += [_wrap(remark, bullet="") for remark in extreme + left_out]
         if lines[-1] != "":
             lines.append("")
         for msg in self.not_checked:
             lines.append(_wrap(msg))
+        if left_out:
+            lines.append(_wrap(_LEFT_OUT.format(self.min_items)))
         lines.append(_wrap(_NOTE))
         return "\n".join(lines)
 
@@ -658,9 +760,36 @@ class PPMC:
         return plot_statistic(self, name, node)
 
 
-def _wrap(text: str, width: int = 96) -> str:
+def _wrap(text: str, width: int = 96, bullet: str = "- ") -> str:
     import textwrap
-    return textwrap.fill(text, width=width, initial_indent="- ", subsequent_indent="  ")
+    return textwrap.fill(text, width=width, initial_indent=bullet, subsequent_indent="  ")
+
+
+def _first_five(names: list) -> str:
+    return ", ".join(names[:5]) + (", ..." if len(names) > 5 else "")
+
+
+def _name_pairs(labels: dict, which: np.ndarray) -> str:
+    """Item pairs in words; of more than five, the items that most of them share."""
+    a, b = labels["item_a"][which], labels["item_b"][which]
+    shared = [f"{k} with item {x}" for x, k in Counter([*a, *b]).most_common(3) if k > 1]
+    if len(a) > 5 and shared:
+        return ", ".join(shared)
+    return "items " + _first_five([f"{x} and {y}" for x, y in zip(a, b, strict=True)])
+
+
+def _name_left_out(st: _Stat, group: np.ndarray, ok: np.ndarray) -> str:
+    """How many elements of a group are left out (not ``ok``), and which ones."""
+    which, total = group & ~ok, int(group.sum())
+    key = next((k for k in ("item", "element") if k in st.labels), None)
+    kind = "pairs" if "item_a" in st.labels else f"{key}s"
+    if total == 1:
+        return "left out"
+    if which.sum() == total:
+        return f"all {total} {kind} left out"
+    names = (_name_pairs(st.labels, which) if kind == "pairs"
+             else _first_five([str(x) for x in st.labels[key][which]]))
+    return f"{int(which.sum())} of {total} {kind} left out: {names}"
 
 
 # ===========================================================================
@@ -700,7 +829,8 @@ def ppmc(fit, n: int = 1000, statistics=None, statistic=None, seed: int | None =
     bins, min_items : int
         Rest-score settings (see the module docstring).
     sims : Simulations, optional
-        Datasets from ``fit.simulate()`` to check, in place of new ones.
+        Datasets that ``fit.simulate()`` returned for this fit, in place of new
+        ones.  Datasets from another fit are refused.
     progress : bool
         Print the expected duration when it exceeds a few seconds.
 
@@ -722,6 +852,10 @@ def ppmc(fit, n: int = 1000, statistics=None, statistic=None, seed: int | None =
         raise ValueError("nothing to compute: give statistics or a statistic.")
     if bins < 1 or min_items < 1:
         raise ValueError("bins and min_items must be at least 1.")
+    if sims is not None:
+        _refuse_other_simulations(sims, fit)
+    elif int(n) < 1:
+        raise ValueError("n must be at least 1.")
 
     sim = _Simulator(fit)
     data, spec = fit.data, fit.spec

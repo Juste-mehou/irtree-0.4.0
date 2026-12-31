@@ -730,11 +730,18 @@ How to read it:
   SD is how much the statistic varies from one simulated dataset to the next. A
   difference that is small next to the SD is what chance alone produces.
 * The Mantel-Haenszel statistics are given as logarithms, where 0 means no
-  association.
+  association. A value of `inf` is the strongest association there is (two items
+  with identical answers have it), and `-inf` the strongest negative one. Very easy
+  or very hard items can have one by chance. Look at the interval then: it reaches
+  `inf` when the simulated datasets often have one too. `print(check)` names the
+  pairs for which they almost never do.
 * `print(check)` counts the values outside the 95% interval and the differences
   beyond 3 SDs. This says where to look; it is not a test, and with many pairs a
   few occur by chance. For category counts only the interval is used, because an
   SD says little about a count that is almost always 0.
+* `print(check)` also names the items and pairs that it leaves out. They have no
+  value to compare, because too few persons reached the node on `min_items=5` other
+  items, or because nearly everyone answers an item alike.
 * Plots show the 90% interval (thick) and the 95% interval (thin). A filled circle
   is an observed value outside the 95% interval.
 * Read patterns, not single values: all the pairs of one item, or a block of
@@ -782,7 +789,9 @@ sims.node(2)                                  # the 0/1 outcomes at node 2
 sims.observed                                 # the real data in the same layout
 ```
 
-`fit.ppmc(sims=sims)` checks datasets that were already simulated.
+`fit.ppmc(sims=sims)` checks datasets that were already simulated. They must come
+from the same fit: datasets from a fit to other data, or from another fit to the same
+data, are refused.
 
 ### Plots and report
 
