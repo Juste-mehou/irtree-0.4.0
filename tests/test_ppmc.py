@@ -5,8 +5,8 @@
 * Each statistic is compared with a direct loop over persons and items.
 * The checks are run on data whose defect is known because the data are
   simulated: none (the fitted model itself), unequal discriminations, two
-  blocks of items at a node fitted with one dimension, a trait that is not
-  normal, and a correlation between dimensions fixed at the wrong value.
+  blocks of items at a node fitted with one dimension, and a trait that is not
+  normal.
 """
 import warnings
 
@@ -45,8 +45,7 @@ def _quiet(f, *a, **k):
 def _data(kind="correct", P=400, I=10, seed=0, rapid=1.0):
     """Disengagement-tree responses (1 rapid, 2 incorrect, 3 correct) with one known defect."""
     rng = np.random.default_rng(seed)
-    rho = 0.8 if kind == "correlated" else 0.4
-    th = rng.multivariate_normal([0, 0], [[1, rho], [rho, 1]], P)
+    th = rng.multivariate_normal([0, 0], [[1, 0.4], [0.4, 1]], P)
     if kind == "two_groups":                    # the disengagement trait is not normal
         g = rng.random(P) < 0.3
         th[:, 0] = np.where(g, rng.normal(1.8, 0.4, P), rng.normal(-0.77, 0.4, P))
@@ -226,46 +225,39 @@ def _random_node(P=60, I=7, seed=4):
     return y1.astype(float), (reach & ~y1).astype(float), reach.astype(float)
 
 
-def test_odds_ratio_and_mantel_haenszel_against_loops():
-    y1, y0, reach = _random_node()
+def test_mantel_haenszel_against_loops():
+    y1, _y0, reach = _random_node()
     P, I = y1.shape
     bins, min_items = 4, 2
     iu = np.triu_indices(I, 1)
-    got_or = pp._odds_ratio(y1, y0, y1, y0)[iu]
     got_mh = pp._mantel_haenszel(y1, reach, iu, bins, min_items)
     for e, (i, j) in enumerate(zip(*iu, strict=True)):
-        n = np.zeros((2, 2))
         strata = np.zeros((bins, 2, 2))
         for p in range(P):
             if not (reach[p, i] and reach[p, j]):
                 continue
             a, b = int(y1[p, i]), int(y1[p, j])
-            n[a, b] += 1
             others = [k for k in range(I) if k not in (i, j) and reach[p, k]]
             if len(others) < min_items:
                 continue
             share = sum(y1[p, k] for k in others) / len(others)
             strata[min(int(share * bins), bins - 1), a, b] += 1
-        want = (n[1, 1] + 0.5) * (n[0, 0] + 0.5) / ((n[1, 0] + 0.5) * (n[0, 1] + 0.5))
-        assert got_or[e] == pytest.approx(want)
         tot = strata.sum(axis=(1, 2))
         ok = tot > 0
         num = (strata[ok, 1, 1] * strata[ok, 0, 0] / tot[ok]).sum()
         den = (strata[ok, 1, 0] * strata[ok, 0, 1] / tot[ok]).sum()
-        if den > 0:
-            assert got_mh[e] == pytest.approx(num / den)
+        if num > 0 and den > 0:
+            assert got_mh[e] == pytest.approx(np.log(num / den))
         else:
             assert np.isnan(got_mh[e])
-    # the documented example: no dependence within groups, 4.5 when groups are mixed
+    # the documented example: no dependence within groups, though the mixed table has some
     low, high = [(1, 1)] * 4 + [(1, 0)] * 16 + [(0, 1)] * 16 + [(0, 0)] * 64, \
                 [(1, 1)] * 64 + [(1, 0)] * 16 + [(0, 1)] * 16 + [(0, 0)] * 4
     pair = np.array(low + high, float)
     rest = np.vstack([np.zeros((100, 6)), np.ones((100, 6))])       # rest score 0 or 1
     ya = np.hstack([pair, rest])
     r = np.ones_like(ya)
-    assert pp._odds_ratio(ya, r - ya, ya, r - ya)[0, 1] == pytest.approx(
-        68.5 * 68.5 / (32.5 * 32.5))
-    assert pp._mantel_haenszel(ya, r, (np.array([0]), np.array([1])), 5, 5)[0] == pytest.approx(1.0)
+    assert pp._mantel_haenszel(ya, r, (np.array([0]), np.array([1])), 5, 5)[0] == pytest.approx(0.0)
 
 
 def test_biserial_and_category_counts_against_loops():
@@ -317,7 +309,7 @@ def test_correct_model_shows_no_pattern(correct):
     _Y, fit = correct
     chk = _quiet(fit.ppmc, 300, progress=False)
     assert chk.names == list(pp.STATISTICS) and chk.n == 300 and chk.not_checked == []
-    for name in ("biserial", "odds_ratio", "mantel_haenszel", "odds_ratio_between"):
+    for name in ("biserial", "mantel_haenszel"):
         z = _in_sd(chk.table(name)).dropna()
         assert (z.abs() > 3).sum() <= max(1, 0.05 * len(z)), name    # at most a stray one
     assert (_in_sd(chk.table("biserial_sd")).abs() < 2).all()
@@ -337,14 +329,12 @@ def test_unequal_discriminations_show_in_the_spread_of_biserials():
 
 def test_two_blocks_of_items_show_in_mantel_haenszel():
     fit = _fit(_data("two_blocks", seed=12))
-    chk = _quiet(fit.ppmc, 300, statistics=["odds_ratio", "mantel_haenszel"], progress=False)
+    chk = _quiet(fit.ppmc, 300, statistics=["mantel_haenszel"], progress=False)
     mh = chk.table("mantel_haenszel", node=2)
     same = (mh["item_a"] <= 5) == (mh["item_b"] <= 5)
     # pairs within a block go together more than the model allows, pairs across less
     assert (_in_sd(mh)[same] < -1.6).mean() > 0.6
     assert (_in_sd(mh)[~same] > 1.6).mean() > 0.5
-    odds = _in_sd(chk.table("odds_ratio", node=2))
-    assert (_in_sd(mh)[same] < -1.6).mean() >= (odds[same.to_numpy()] < -1.6).mean() - 0.05
     text = chk.summary()
     assert "items most often in pairs" in text and "mostly above" in text
 
@@ -358,21 +348,6 @@ def test_a_trait_that_is_not_normal_shows_in_the_category_counts():
     counts = chk.table("category_counts")
     assert set(counts.columns) >= {"category", "times_used", "observed", "difference"}
     assert counts.groupby("category")["observed"].sum().eq(400).all()   # every person counted once
-
-
-def test_a_wrong_correlation_shows_between_nodes():
-    def independent(spec, nodes):
-        pri = irtree.build_default_priors(spec, nodes)
-        pri.set("theta.correlation", irtree.FixedCorrelation(rho=0.0))
-        return pri
-
-    fit = _fit(_data("correlated", seed=14), priors=independent)
-    chk = _quiet(fit.ppmc, 300, statistics=["odds_ratio_between", "odds_ratio"], progress=False)
-    between = chk.table("odds_ratio_between")
-    assert len(between) == 10 * 9 and (between["item_a"] != between["item_b"]).all()
-    assert (_in_sd(between) < -1.6).mean() > 0.5                 # observed above the model
-    within = _in_sd(chk.table("odds_ratio"))
-    assert (within.abs() > 1.6).mean() < 0.3     # each node is fine by itself
 
 
 # ---------------------------------------------------------------------------
@@ -408,7 +383,7 @@ def test_custom_statistics_and_given_simulations(correct):
     with pytest.raises(ValueError, match="nothing to compute"):
         fit.ppmc(statistics=[])
     with pytest.raises(KeyError, match="no statistic named"):
-        chk.table("odds_ratio")
+        chk.table("biserial")
 
 
 def test_nodes_with_more_than_two_outcomes_are_simulated_but_not_checked():
@@ -419,8 +394,7 @@ def test_nodes_with_more_than_two_outcomes_are_simulated_but_not_checked():
     fit = _fit(Y, spec, ("rasch", irtree.make_node("grm", n_outcomes=3)), n_iter=300)
     chk = _quiet(fit.ppmc, 30)
     assert len(chk.not_checked) == 1 and "Node(s) 2" in chk.not_checked[0]
-    assert "odds_ratio_between" not in chk.names               # needs two two-outcome nodes
-    assert set(chk.table("odds_ratio")["node"]) == {1}
+    assert set(chk.table("mantel_haenszel")["node"]) == {1}
     assert len(chk.table("category_counts")) == 4 * 7          # every category is covered
     assert "more than two outcomes" in chk.summary()
 
@@ -434,15 +408,19 @@ def test_tables_summary_and_plots(correct):
     assert list(t.columns) == ["node", "item_a", "item_b", "observed", "rep_mean",
                                "rep_sd", "difference", "rep_lo", "rep_hi"]
     assert len(t) == 45 and (t["node"] == 2).all() and "not a test" in t.attrs["note"]
-    assert len(chk.table("odds_ratio_between", node=1)) == 90
-    from irtree.model_comparison import observed_categories
-    v = pp._node_views(observed_categories(fit.data, fit.spec), np.asarray(fit.spec.mapping), 0)
-    ratio = pp._odds_ratio(v[0], v[1], v[0], v[1])[np.triu_indices(10, 1)]
-    np.testing.assert_allclose(chk.table("odds_ratio", node=1)["observed"], np.log(ratio))
     assert len(chk.table("biserial")) == 20
     with pytest.raises(ValueError, match="no node"):
         chk.table("category_counts", node=1)
+    # the interval of the table is the one that the summary counts with
+    lo, hi = np.nanquantile(chk.replicated("biserial")[1], [0.025, 0.975], axis=0)
+    b = chk.table("biserial")
+    np.testing.assert_allclose(b[["rep_lo", "rep_hi"]], np.stack([lo, hi], axis=1))
     text = str(chk)
+    n_out = ((b["observed"] < lo) | (b["observed"] > hi))[b["node"] == 1].sum()
+    row = next(x for x in text.splitlines() if x.startswith("biserial  ")).split()
+    assert int(row[-2]) == n_out
+    counts = next(x for x in text.splitlines() if x.startswith("category_counts  ")).split()
+    assert counts[-1] == "-"                       # no SD rule for rare counts
     assert "1,000" not in text and "60 replicated datasets" in text
     assert "biserial_sd, node 1" in text and "not a test" in text
     assert "pass" not in text.lower() and "fail" not in text.lower()

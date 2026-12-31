@@ -4,12 +4,12 @@ irtree._ppmc_plots
 Figures of the posterior predictive checks (``PPMC.plot``).
 
 Every figure puts the observed data against the replicated datasets:
-replicated values in gray (mean and 90% interval, or their distribution),
-observed values in one color.  An observed value outside the replicated
-interval is drawn as a filled marker and one inside as a hollow marker, so the
+replicated values in gray (mean, 90% and 95% intervals, or their distribution),
+observed values in one color.  An observed value outside the 95% interval is drawn as a filled marker and one inside as a hollow marker, so the
 reading does not rest on color.  Pair statistics are shown as a matrix of
 differences (replicated mean minus observed value, in SDs of the replicated
-values) on a two-color scale with a neutral middle at 0.
+values) in five steps, neutral between -2 and 2: red where the observed value is
+above the model, blue where it is below.
 
 Functions return a matplotlib Figure and never call ``plt.show()``.
 """
@@ -23,6 +23,12 @@ import numpy as np
 _OBS = "#1f5f8b"          # observed values
 _REP = "#8a8a8a"          # replicated values
 _BAND = "#d9d9d9"
+_BAND_95 = "#efefef"
+_STEPS = ("#b3362c", "#f3b9b0", "#ecebe7", "#a9c8ec", "#184f95")
+_STEP_LABELS = ("beyond -3 (observed above the model)", "-3 to -2", "-2 to 2", "2 to 3",
+                "beyond 3 (observed below the model)")
+_INSIDE = "observed, inside 95% interval"
+_OUTSIDE = "observed, outside 95% interval"
 
 
 def _figure(nrows: int, ncols: int, width: float, height: float):
@@ -35,9 +41,9 @@ def _figure(nrows: int, ncols: int, width: float, height: float):
 def _legend_below(fig, ax) -> None:
     """One legend for the figure, under the axes, clear of the data."""
     handles, labels = ax.get_legend_handles_labels()
-    fig.legend(handles, labels, loc="lower center", ncol=len(labels), fontsize=7,
+    fig.legend(handles, labels, loc="lower center", ncol=min(3, len(labels)), fontsize=7,
                frameon=False)
-    fig.tight_layout(rect=(0, 0.06, 1, 1))
+    fig.tight_layout(rect=(0, 0.1, 1, 1))
 
 
 def _clean(ax) -> None:
@@ -46,26 +52,27 @@ def _clean(ax) -> None:
     ax.tick_params(labelsize=8)
 
 
-def _mean_and_interval(reps):
-    """Lower end of the 90% interval, mean, upper end."""
+def _mean_and_intervals(reps):
+    """Mean, limits of the 90% interval, limits of the 95% interval."""
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        lo, hi = np.nanquantile(reps, [0.05, 0.95], axis=0)
-        return lo, np.nanmean(reps, axis=0), hi
+        lo, lo90, hi90, hi = np.nanquantile(reps, [0.025, 0.05, 0.95, 0.975], axis=0)
+        return np.nanmean(reps, axis=0), (lo90, hi90), (lo, hi)
 
 
 def _intervals(ax, x, obs, reps, tick_labels=None) -> None:
-    """Observed points on the replicated mean and 90% interval."""
-    lo, mean, hi = _mean_and_interval(reps)
-    ax.vlines(x, lo, hi, color=_REP, lw=1.5, label="replicated: 90% interval")
-    ax.plot(x, mean, linestyle="none", marker="_", color=_REP, markersize=7,
+    """Observed points on the replicated mean, 90% and 95% intervals."""
+    mean, inner, (lo, hi) = _mean_and_intervals(reps)
+    ax.vlines(x, *inner, color=_REP, lw=3.5, label="replicated: 90% interval")
+    ax.vlines(x, lo, hi, color=_REP, lw=1.0, label="replicated: 95% interval")
+    ax.plot(x, mean, linestyle="none", marker="_", color="black", markersize=8,
             label="replicated: mean")
     out = np.isfinite(obs) & ((obs < lo) | (obs > hi))
     ax.plot(np.asarray(x)[~out], obs[~out], linestyle="none", marker="o",
             markerfacecolor="white", markeredgecolor=_OBS, markersize=5,
-            label="observed, inside")
+            label=_INSIDE)
     ax.plot(np.asarray(x)[out], obs[out], linestyle="none", marker="o", color=_OBS,
-            markersize=5, label="observed, outside")
+            markersize=5, label=_OUTSIDE)
     if tick_labels is not None and len(tick_labels) <= 40:
         ax.set_xticks(list(x))
         ax.set_xticklabels([str(t) for t in tick_labels], rotation=90, fontsize=7)
@@ -78,6 +85,8 @@ def _hist(ax, obs: float, reps: np.ndarray, title: str) -> None:
     if r.size:
         ax.hist(r, bins=min(40, max(10, int(np.sqrt(r.size)))), color=_BAND,
                 edgecolor="white", linewidth=0.5)
+        for lim in np.quantile(r, [0.025, 0.975]):            # 95% interval
+            ax.axvline(lim, color=_REP, lw=1, linestyle="--")
     if np.isfinite(obs):
         ax.axvline(obs, color=_OBS, lw=2)
         rep = f", replicated {r.mean():.3g} (SD {r.std(ddof=1):.3g})" if r.size > 1 else ""
@@ -88,26 +97,25 @@ def _hist(ax, obs: float, reps: np.ndarray, title: str) -> None:
     _clean(ax)
 
 
-def _matrix(fig, ax, grid: np.ndarray, row_labels, col_labels, title: str) -> None:
-    """Differences of item pairs, in SDs, as a matrix; those beyond 3 carry a dot."""
-    import matplotlib
-    cmap = matplotlib.colormaps["coolwarm_r"].with_extremes(bad="white")
-    im = ax.imshow(np.ma.masked_invalid(grid), cmap=cmap, vmin=-4.0, vmax=4.0,
-                   interpolation="nearest")
-    rr, cc = np.where(np.abs(grid) > 3)
-    ax.plot(cc, rr, linestyle="none", marker=".", color="black", markersize=3)
-    n_r, n_c = grid.shape
-    if n_r <= 40:
-        ax.set_yticks(range(n_r))
-        ax.set_yticklabels([str(t) for t in row_labels], fontsize=6)
-    if n_c <= 40:
-        ax.set_xticks(range(n_c))
-        ax.set_xticklabels([str(t) for t in col_labels], rotation=90, fontsize=6)
+def _matrix(ax, grid: np.ndarray, labels, title: str) -> None:
+    """Differences of item pairs, in SDs, as a matrix in five steps."""
+    from matplotlib.colors import BoundaryNorm, ListedColormap
+    ax.imshow(np.ma.masked_invalid(grid), cmap=ListedColormap(_STEPS).with_extremes(bad="white"),
+              norm=BoundaryNorm([-1e300, -3, -2, 2, 3, 1e300], 5), interpolation="nearest")
+    n = grid.shape[0]
+    if n <= 40:
+        ax.set_yticks(range(n), [str(t) for t in labels], fontsize=6)
+        ax.set_xticks(range(n), [str(t) for t in labels], rotation=90, fontsize=6)
+        ax.set_xticks(np.arange(-0.5, n), minor=True)
+        ax.set_yticks(np.arange(-0.5, n), minor=True)
+        ax.grid(which="minor", color="white", lw=0.6)
+        ax.tick_params(which="minor", length=0)
+    # pairs of the lower triangle that could not be computed: crossed out
+    rr, cc = np.where(np.tri(n, k=-1, dtype=bool) & np.isnan(grid))
+    ax.plot(cc, rr, linestyle="none", marker="x", color=_REP, markersize=3, mew=0.6)
+    for side in ax.spines.values():
+        side.set_visible(False)
     ax.set_title(title, fontsize=9)
-    cb = fig.colorbar(im, ax=ax, extend="both", fraction=0.046, pad=0.04)
-    cb.set_label("(replicated mean - observed) / SD of the replicated values\n"
-                 "negative: observed above the model; dot: beyond 3", fontsize=7)
-    cb.ax.tick_params(labelsize=7)
 
 
 def plot_statistic(check, name: str, node: int | None = None):
@@ -137,28 +145,16 @@ def plot_statistic(check, name: str, node: int | None = None):
             a = np.array([pos[x] for x in lab["item_a"][g]])
             b = np.array([pos[x] for x in lab["item_b"][g]])
             grid[b, a] = z[g]                                   # lower triangle
-            _matrix(fig, ax, grid, items, items, f"{name}, node {check._node_label(r)}")
-        fig.tight_layout()
-        return fig
-
-    # ---- item pairs between two nodes ------------------------------------
-    if "node_a" in lab:
-        pairs = sorted({(int(a), int(b)) for a, b in zip(lab["node_a"], lab["node_b"], strict=True)})
-        if node is not None:
-            pairs = [p for p in pairs if int(node) in p]
-            if not pairs:
-                raise ValueError(f"{name!r} has no pair that involves node {node}.")
-        fig, axes = _figure(1, len(pairs), 5.6, 4.8)
-        for ax, (ra, rb) in zip(axes[0], pairs, strict=True):
-            g = (lab["node_a"] == ra) & (lab["node_b"] == rb)
-            grid = np.full((I, I), np.nan)
-            a = np.array([pos[x] for x in lab["item_a"][g]])
-            b = np.array([pos[x] for x in lab["item_b"][g]])
-            grid[a, b] = z[g]
-            _matrix(fig, ax, grid, items, items,
-                    f"{name}: item at node {check._node_label(ra)} (rows)\n"
-                    f"with item at node {check._node_label(rb)} (columns)")
-        fig.tight_layout()
+            _matrix(ax, grid, items, f"{name}, node {check._node_label(r)}")
+        from matplotlib.lines import Line2D
+        from matplotlib.patches import Patch
+        fig.legend(handles=[Patch(color=c, label=t) for c, t in
+                            zip(_STEPS, _STEP_LABELS, strict=True)]
+                   + [Line2D([], [], linestyle="none", marker="x", color=_REP, markersize=4,
+                             label="not computed (too few persons)")],
+                   title="Difference in SDs of the replicated values", loc="lower center",
+                   ncol=2 if len(nodes) == 1 else 3, fontsize=7, title_fontsize=8, frameon=False)
+        fig.tight_layout(rect=(0, 0.14, 1, 1))
         return fig
 
     # ---- one value per item and node -------------------------------------
@@ -180,18 +176,21 @@ def plot_statistic(check, name: str, node: int | None = None):
         for k, (ax, c) in enumerate(zip(axes[0], cats, strict=True)):
             g = lab["category"] == c
             x = lab["times_used"][g].astype(float)
-            lo, mean, hi = _mean_and_interval(st.reps[:, g])
+            mean, inner, (lo, hi) = _mean_and_intervals(st.reps[:, g])
             used = np.where((st.observed[g] > 0) | (hi > 0))[0]
             sl = slice(0, int(used.max()) + 2) if used.size else slice(None)
-            ax.fill_between(x[sl], lo[sl], hi[sl], color=_BAND, label="replicated: 90% interval")
+            ax.fill_between(x[sl], inner[0][sl], inner[1][sl], color=_BAND, zorder=1.1,
+                            label="replicated: 90% interval")
+            ax.fill_between(x[sl], lo[sl], hi[sl], color=_BAND_95, zorder=1.0,
+                            label="replicated: 95% interval")
             ax.plot(x[sl], mean[sl], color=_REP, lw=1.5, label="replicated: mean")
             obs = st.observed[g]
             out = (obs < lo) | (obs > hi)
             ax.plot(x[sl][~out[sl]], obs[sl][~out[sl]], linestyle="none", marker="o",
                     markerfacecolor="white", markeredgecolor=_OBS, markersize=4,
-                    label="observed, inside")
+                    label=_INSIDE)
             ax.plot(x[sl][out[sl]], obs[sl][out[sl]], linestyle="none", marker="o",
-                    color=_OBS, markersize=4, label="observed, outside")
+                    color=_OBS, markersize=4, label=_OUTSIDE)
             ax.set_title(f"category {c}", fontsize=9)
             ax.set_xlabel("times a person used the category", fontsize=8)
             if k == 0:
