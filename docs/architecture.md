@@ -29,8 +29,7 @@ shown; a short rationale is kept where the history explains the design.
 >   `compare_loo` and `compare_waic`, which used the likelihood given each
 >   person's sampled trait, are removed.
 > - **Absolute fit** (§11.2). `predictive.py` simulates replicated datasets
->   with new traits and runs posterior predictive checks at each node and
->   between nodes.
+>   with new traits and runs posterior predictive checks at each node.
 > - `_chain_reader.py` reads a stored draw back into node parameters, covariate
 >   offsets and Σ_θ, for both layers and for the conditional likelihood.
 > - `PreparedData` keeps `categories_start`; the HTML report has an optional
@@ -1562,7 +1561,7 @@ LOO and DIC penalty; the Monte Carlo error against replication).
 Absolute fit asks whether the model could have produced the data. Posterior
 predictive model checking simulates datasets from the fitted model and
 compares the observed data with them on chosen statistics (Sinharay, Johnson
-& Stern, 2006). Applying the statistics node by node and between nodes is
+& Stern, 2006). Applying the statistics node by node is
 this package's extension to trees.
 
 | Function | Purpose |
@@ -1582,13 +1581,14 @@ missing item covariate value keeps the draw's imputed value. The data step
 now stores `categories_start`, so the datasets use the user's codes.
 
 **Statistics.** At nodes with two outcomes: the biserial correlation of each
-item with the rest score and its SD over items; the odds ratio of each item
-pair (half an observation added to each cell); the Mantel-Haenszel odds ratio
-given the rest score; between two nodes, the odds ratio of item i at one node
-with item j ≠ i at the other (for the same item, everyone who reached the
-lower node has the same outcome at the upper one). For every node type: how
-many persons used each category 0, 1, 2, ... times, with a chi-square-type
-summary per category. Shares of categories per item are not offered: the
+item with the rest score and its SD over items (discriminations, and guessing
+at nodes with slopes); the log Mantel-Haenszel odds ratio of each item pair given
+the rest score (local dependence). For every node type: how many persons used
+each category 0, 1, 2, ... times, with a chi-square-type summary per category
+(trait distribution, and guessing). One statistic per assumption, after
+Sinharay et al. (2006). Plain odds ratios were dropped: they detect local
+dependence less often than Mantel-Haenszel. So were odds ratios between nodes:
+nothing built in checks the correlation between dimensions. Shares of categories per item are not offered: the
 locations fit them by construction.
 
 **Rest score.** A pseudo-item exists only where the person reached the node,
@@ -1602,18 +1602,19 @@ detected it less often when half of the responses did not reach the node;
 **Difference and SD.** The mean of the replicated values minus the observed one,
 in the units of the statistic, and the SD of the replicated values, over the
 replications where the statistic is defined; missing when it is undefined for the
-observed data or for more than half of the replications. Odds ratios and
-Mantel-Haenszel statistics are logarithms, because ratios are skewed; a ratio of 0
-is treated as undefined, like one with a zero denominator. The summary counts the
-differences beyond 2 and 3 SDs. There is no posterior predictive p-value: with
+observed data or for more than half of the replications. Mantel-Haenszel
+statistics are logarithms, because ratios are skewed; a ratio of 0 is treated as
+undefined, like one with a zero denominator. The summary counts the observed values
+outside the 95% interval of the replicated ones and the differences beyond 3 SDs
+(not for the category counts, whose SD is near 0 when a count is almost always 0). There is no posterior predictive p-value: with
 large samples it reaches 0 or 1 for differences that do not matter, and it does
 not show their size. `check.replicated(name)` returns the values for users who
 want one. No pass or fail label is given.
 
 Tests (`tests/test_ppmc.py`): the simulator against the harness simulator;
 each statistic against a direct loop; and data with a known defect (none,
-unequal discriminations, two blocks of items, a trait that is not normal, a
-wrong correlation between dimensions), each detected by the statistic that
+unequal discriminations, two blocks of items, a trait that is not normal), each
+detected by the statistic that
 targets it.
 
 **Logistic-equivalent rescaling.** `fit.to_logit()` returns the posterior

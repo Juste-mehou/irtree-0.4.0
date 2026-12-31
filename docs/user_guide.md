@@ -703,10 +703,14 @@ the persons, items, covariate values and missing responses of the real data.
 | Statistic | What it is | What it detects |
 |---|---|---|
 | `biserial`, `biserial_sd` | correlation of an item's outcome at a node with the rest score; its SD over the items of the node | items that discriminate unequally |
-| `odds_ratio` | how strongly two items go together at a node | dependence that the trait does not explain |
-| `mantel_haenszel` | the same among persons with a similar rest score | the same, more sharply; extra dimensions |
-| `odds_ratio_between` | an item at one node with another item at another node | a wrong correlation between dimensions; nodes that are not independent given the traits |
-| `category_counts`, `category_counts_chisq` | how many persons used each category 0, 1, 2, ... times; one summary per category | a trait distribution that is not normal |
+| `mantel_haenszel` | how strongly two items go together at a node among persons with a similar rest score | dependence that the trait does not explain; extra dimensions |
+| `category_counts`, `category_counts_chisq` | how many persons used each category 0, 1, 2, ... times; one summary per category | a trait distribution that is not normal; guessing |
+
+What a statistic can show depends on the node model. The biserial says most at a
+node without slopes. With slopes, each item has a parameter for it, so a mismatch
+points to something else, such as guessing; at a 3PL node a good biserial is weak
+evidence of fit. No item parameter relaxes what the other two check. Nothing here
+checks the correlation between dimensions directly: use your own statistic.
 
 The share of each category at an item is not offered: the item locations fit
 it, so it looks fine under any model.
@@ -714,17 +718,21 @@ it, so it looks fine under any model.
 How to read it:
 
 * The table gives, for each item or pair, the observed value, the mean and SD of
-  the simulated values (`rep_mean`, `rep_sd`), their 90% interval, and the
+  the simulated values (`rep_mean`, `rep_sd`), their 95% interval, and the
   `difference`: the simulated mean minus the observed value. A negative difference
   means that the data show more than the model produces; a positive one, less.
 * Read the two numbers together. The difference is the size of the misfit, in the
   units of the statistic; whether it matters depends on your use of the model. The
   SD is how much the statistic varies from one simulated dataset to the next. A
   difference that is small next to the SD is what chance alone produces.
-* The odds ratios and Mantel-Haenszel statistics are given as logarithms, where 0
-  means no association.
-* `print(check)` counts the differences beyond 2 and 3 SDs. This says where to
-  look; it is not a test, and with many pairs a few occur by chance.
+* The Mantel-Haenszel statistics are given as logarithms, where 0 means no
+  association.
+* `print(check)` counts the values outside the 95% interval and the differences
+  beyond 3 SDs. This says where to look; it is not a test, and with many pairs a
+  few occur by chance. For category counts only the interval is used, because an
+  SD says little about a count that is almost always 0.
+* Plots show the 90% interval (thick) and the 95% interval (thin). A filled circle
+  is an observed value outside the 95% interval.
 * Read patterns, not single values: all the pairs of one item, or a block of
   items that go together more than the model allows. The matrix drawn by
   `plot()` shows such blocks. No pass or fail label is given.
@@ -738,8 +746,8 @@ the node on fewer than `min_items=5` other items are left out of the
 statistics that use it.
 
 **Nodes with more than two outcomes** are simulated, and `category_counts`
-covers them, but the biserial, odds ratio and Mantel-Haenszel statistics need
-two outcomes. `print(check)` lists the nodes left out.
+covers them, but the biserial and Mantel-Haenszel statistics need two
+outcomes. `print(check)` lists the nodes left out.
 
 **Other summaries.** `check.replicated(name)` returns the observed and the
 simulated values, from which any other summary can be computed:

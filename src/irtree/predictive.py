@@ -6,8 +6,7 @@ Absolute fit: could the fitted model have produced these data?
 Posterior predictive model checking (PPMC) simulates datasets from the fitted
 model and compares the observed data with them on chosen statistics.  It
 needs no second model.  The statistics follow Sinharay, Johnson and Stern
-(2006); applying them node by node and between nodes is this package's
-extension to trees.
+(2006); applying them node by node is this package's extension to trees.
 
 PUBLIC API
 ==========
@@ -39,27 +38,25 @@ THE STATISTICS
 ==============
 A statistic is useful only if the model is not forced to reproduce it.  The
 share of each category at an item is fitted by the item's locations, so it
-always looks fine and is not offered.  The built-in statistics are:
+always looks fine and is not offered.  The built-in statistics cover one
+assumption each:
 
 biserial             correlation of an item's outcome at a node with the rest
                      score, one per item.  Detects items that discriminate
-                     unequally.
+                     unequally at a node without slopes, and guessing at a
+                     node with slopes; says little at a 3PL node.
 biserial_sd          SD of the biserial correlations over the items of a node.
-odds_ratio           log of (n11 n00) / (n10 n01) of two items at a node, among the
-                     persons who reached the node on both.  Detects dependence
-                     that the trait does not explain.
-mantel_haenszel      the same odds ratio among persons with a similar rest
-                     score, combined over rest-score bins.  Sharper; detects
-                     extra dimensions.
-odds_ratio_between   odds ratio of item i at one node with item j (another
-                     item) at another node.  Checks the correlation between
-                     dimensions and the independence of the nodes given the
-                     traits.
+mantel_haenszel      log odds ratio of two items at a node among persons with a
+                     similar rest score, combined over rest-score bins, for
+                     the persons who reached the node on both.  Detects
+                     dependence that the trait does not explain (local
+                     dependence, extra dimensions).
 category_counts      for each response category, how many persons used it
-                     0, 1, 2, ... times.  Detects a wrong trait distribution.
+                     0, 1, 2, ... times.  Detects a wrong trait distribution
+                     and guessing.
 category_counts_chisq  one chi-square-type summary of the above per category.
 
-The first five need two outcomes, so they are computed at nodes with two
+The first three need two outcomes, so they are computed at nodes with two
 outcomes only; other nodes are simulated but listed as not checked.
 
 REST SCORE IN A TREE
@@ -79,10 +76,12 @@ observed value.  The difference is the size and the direction of the misfit, in
 the units of the statistic (negative: the data show more than the model
 produces).  The SD says how much the statistic varies from one replicated
 dataset to the next, and so how large a difference has to be to stand out.
-Odds ratios and Mantel-Haenszel statistics are ratios, so they are reported as
-logarithms (0: no association), where a difference and an SD make sense.
+A Mantel-Haenszel statistic is a ratio, so it is reported as a logarithm (0: no
+association), where a difference and an SD make sense.
 
-The printed summary counts the elements whose difference exceeds 2 and 3 SDs.
+The printed summary counts the elements whose observed value lies outside the
+95% interval of the replicated values, and those whose difference exceeds 3 SDs
+(not for the category counts: a count that is almost always 0 has an SD near 0).
 These counts are a guide to where to look, not a test: with many pairs a few
 occur by chance.  Patterns (all pairs of one item, a block of items) matter
 more than single values, and no pass or fail label is given.
@@ -109,20 +108,17 @@ import numpy as np
 from irtree._chain_reader import ChainReader
 
 #: Built-in statistics, in the order they are reported.
-STATISTICS = ("biserial", "biserial_sd", "odds_ratio", "mantel_haenszel",
-              "odds_ratio_between", "category_counts", "category_counts_chisq")
+STATISTICS = ("biserial", "biserial_sd", "mantel_haenszel",
+              "category_counts", "category_counts_chisq")
 #: Rest-score bins, and the fewest other items a person must have reached.
 BINS = 5
 MIN_ITEMS = 5
 
-#: Statistics that are ratios: computed as logarithms.
-_LOG = ("odds_ratio", "mantel_haenszel", "odds_ratio_between")
-
 _NOTE = ("difference: replicated mean minus observed value. Negative: the data show more than "
          "the model produces; positive: less. rep_sd: how much the statistic varies between "
-         "replicated datasets. Odds ratios and Mantel-Haenszel statistics are logarithms. "
-         "A difference beyond 2 or 3 SDs says where to look; it is not a test, and with many "
-         "items a few occur by chance. Read patterns, not single values.")
+         "replicated datasets. Mantel-Haenszel statistics are logarithms. A value outside the 95% "
+         "interval, or beyond 3 SDs, says where to look; it is not a test, and with many items "
+         "a few occur by chance. Read patterns, not single values.")
 
 
 # ===========================================================================
@@ -413,22 +409,13 @@ def _biserial(y1, reach, min_items: int) -> np.ndarray:
     return np.where(np.isfinite(out), out, np.nan)
 
 
-def _odds_ratio(a1, a0, b1, b0) -> np.ndarray:
-    """Odds ratio of every item of a with every item of b, [I, I]; half an
-    observation is added to each cell, so empty cells do not give 0 or
-    infinity.  NaN when no person has both."""
-    n11, n10, n01, n00 = a1.T @ b1, a1.T @ b0, a0.T @ b1, a0.T @ b0
-    out = (n11 + 0.5) * (n00 + 0.5) / ((n10 + 0.5) * (n01 + 0.5))
-    return np.where(n11 + n10 + n01 + n00 > 0, out, np.nan)
-
-
 def _mantel_haenszel(y1, reach, pairs, bins: int, min_items: int) -> np.ndarray:
-    """Mantel-Haenszel odds ratio of each item pair given the rest score.
+    """Log Mantel-Haenszel odds ratio of each item pair given the rest score.
 
     For the pair (i, j), persons who reached the node on both items are
     grouped by the share of 1s among their OTHER reached items, in ``bins``
     equal intervals; the statistic is
-    Σ_b n11 n00 / n_b  ÷  Σ_b n10 n01 / n_b.  NaN when the denominator is 0.
+    log(Σ_b n11 n00 / n_b  ÷  Σ_b n10 n01 / n_b).  NaN when either sum is 0.
     """
     i_all, j_all = pairs
     s, n = y1.sum(axis=1), reach.sum(axis=1)
@@ -451,7 +438,8 @@ def _mantel_haenszel(y1, reach, pairs, bins: int, min_items: int) -> np.ndarray:
         num = (cnt[:, :, 3] * cnt[:, :, 0] / tot).sum(axis=1)
         den = (cnt[:, :, 2] * cnt[:, :, 1] / tot).sum(axis=1)
         with np.errstate(invalid="ignore", divide="ignore"):
-            out[start:start + step] = np.where(den > 0, num / den, np.nan)
+            out[start:start + step] = np.where((num > 0) & (den > 0),
+                                               np.log(num) - np.log(den), np.nan)
     return out
 
 
@@ -488,6 +476,12 @@ class _Stat:
             warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN columns
             mean, sd = np.nanmean(reps, axis=0), np.nanstd(reps, axis=0, ddof=1)
         return np.where(ok, mean, np.nan), np.where(ok, sd, np.nan)
+
+    def interval(self):
+        """Limits of the 95% interval of the replicated values, [E] each."""
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN columns
+            return np.nanquantile(self.reps, [0.025, 0.975], axis=0)
 
     def in_sd(self) -> np.ndarray:
         """Replicated mean minus observed value, in SDs of the replicated values."""
@@ -545,28 +539,21 @@ class PPMC:
 
         Columns: the element's labels (node, item, ...), ``observed``, the mean
         and SD of the replicated values (``rep_mean``, ``rep_sd``),
-        ``difference`` (``rep_mean`` minus ``observed``) and the 90% interval of
-        the replicated values (``rep_lo``, ``rep_hi``).  Odds ratios and
-        Mantel-Haenszel statistics are logarithms.  ``node`` (1-based) keeps the rows of one node; for
-        ``odds_ratio_between`` it keeps the pairs that involve the node.
+        ``difference`` (``rep_mean`` minus ``observed``) and the 95% interval of
+        the replicated values (``rep_lo``, ``rep_hi``).  Mantel-Haenszel
+        statistics are logarithms.  ``node`` (1-based) keeps the rows of one node.
         """
         import pandas as pd
         st = self._get(name)
-        with warnings.catch_warnings():
-            warnings.simplefilter("ignore", RuntimeWarning)       # all-NaN columns
-            lo, hi = np.nanquantile(st.reps, [0.05, 0.95], axis=0)
+        lo, hi = st.interval()
         mean, sd = st.moments()
         df = pd.DataFrame({**st.labels, "observed": st.observed, "rep_mean": mean,
                            "rep_sd": sd, "difference": mean - st.observed,
                            "rep_lo": lo, "rep_hi": hi})
         if node is not None:
-            cols = [c for c in ("node", "node_a", "node_b") if c in df.columns]
-            if not cols:
+            if "node" not in df.columns:
                 raise ValueError(f"{name!r} has no node.")
-            keep = np.zeros(len(df), dtype=bool)
-            for c in cols:
-                keep |= df[c].to_numpy() == int(node)
-            df = df[keep].reset_index(drop=True)
+            df = df[df["node"].to_numpy() == int(node)].reset_index(drop=True)
         df.attrs["note"] = _NOTE
         return df
 
@@ -582,31 +569,30 @@ class PPMC:
 
     # ------------------------------------------------------------------
     def _extreme(self, st: _Stat):
+        """Differences in SDs, which are defined, outside the 95% interval, beyond 3 SDs."""
         z = st.in_sd()
         ok = ~np.isnan(z)
-        return z, ok, ok & (np.abs(z) > 2), ok & (np.abs(z) > 3)
+        lo, hi = st.interval()
+        return z, ok, ok & ((st.observed < lo) | (st.observed > hi)), ok & (np.abs(z) > 3)
 
     def summary(self) -> str:
         """What stands out, as text (what ``print(check)`` shows)."""
         lines = [f"Posterior predictive checks: {self.n:,} replicated datasets with new "
                  f"traits; {self.n_persons:,} persons, {self.n_items} items", ""]
-        head = f"{'statistic':<22}{'node':<24}{'elements':>9}{'beyond 2 SD':>14}{'beyond 3 SD':>14}"
+        head = f"{'statistic':<22}{'node':<24}{'elements':>9}{'outside 95%':>14}{'beyond 3 SD':>14}"
         rows = []
         for name, st in self.stats.items():
-            z, ok, e2, e3 = self._extreme(st)
+            z, ok, out, e3 = self._extreme(st)
             if "node" in st.labels:
                 groups = [(self._node_label(int(r)), st.labels["node"] == r)
                           for r in np.unique(st.labels["node"])]
-            elif "node_a" in st.labels:
-                pairs = sorted({(int(a), int(b)) for a, b in
-                                zip(st.labels["node_a"], st.labels["node_b"], strict=True)})
-                groups = [(f"{a} with {b}", (st.labels["node_a"] == a) & (st.labels["node_b"] == b))
-                          for a, b in pairs]
             else:
                 groups = [("", np.ones(len(z), dtype=bool))]
             for label, g in groups:
+                # an SD says little about a count that is almost always 0
+                n3 = "-" if name == "category_counts" else int((e3 & g).sum())
                 rows.append(f"{name:<22}{label[:23]:<24}{int((ok & g).sum()):>9}"
-                            f"{int((e2 & g).sum()):>14}{int((e3 & g).sum()):>14}")
+                            f"{int((out & g).sum()):>14}{n3:>14}")
         lines += [head] + rows + [""]
 
         # single-number statistics are worth printing in full
@@ -621,11 +607,11 @@ class PPMC:
                         f"{row['rep_mean']:.3g} (SD {row['rep_sd']:.3g}), difference "
                         f"{row['difference']:.3g}")
         # items that come back in many extreme pairs point to a cause
-        for name in ("mantel_haenszel", "odds_ratio"):
+        for name in ("mantel_haenszel",):
             if name not in self.stats:
                 continue
             st = self.stats[name]
-            z, ok, _e2, e3 = self._extreme(st)
+            z, ok, _out, e3 = self._extreme(st)
             for r in np.unique(st.labels["node"]):
                 g = e3 & (st.labels["node"] == r)
                 if not g.any():
@@ -657,10 +643,10 @@ class PPMC:
         """Observed values against the replicated ones.
 
         * one value per item (``biserial``, a custom statistic): the observed
-          value as a point on the replicated mean and 90% interval;
-        * item pairs (``odds_ratio``, ``mantel_haenszel``,
-          ``odds_ratio_between``): the difference of every pair, in SDs of
-          the replicated values, as a matrix, so that blocks of items stand out;
+          value as a point on the replicated mean, 90% and 95% intervals;
+        * item pairs (``mantel_haenszel``): the difference of every pair, in
+          SDs of the replicated values, as a matrix, so that blocks of items
+          stand out;
         * ``category_counts``: the observed counts on the replicated band;
         * one value (``biserial_sd``, ``category_counts_chisq``): the
           replicated distribution with the observed value marked.
@@ -749,18 +735,15 @@ def ppmc(fit, n: int = 1000, statistics=None, statistic=None, seed: int | None =
     # ---- which nodes the association statistics cover ----------------------
     binary = [r for r, nm in enumerate(fit.node_models)
               if int(nm.n_outcomes) == 2 and not getattr(nm, "is_mixed", False)]
-    assoc = [s for s in wanted if s in ("biserial", "biserial_sd", "odds_ratio",
-                                        "mantel_haenszel", "odds_ratio_between")]
+    assoc = [s for s in wanted if s in ("biserial", "biserial_sd", "mantel_haenszel")]
     not_checked = []
     if assoc and len(binary) < R:
         skipped = [str(r + 1) for r in range(R) if r not in binary]
         not_checked.append(
             f"Node(s) {', '.join(skipped)} have more than two outcomes: their data are "
             f"simulated, and category_counts and custom statistics cover them, but the "
-            f"biserial, odds ratio and Mantel-Haenszel statistics need two outcomes.")
+            f"biserial and Mantel-Haenszel statistics need two outcomes.")
     iu = np.triu_indices(I, 1)
-    off = ~np.eye(I, dtype=bool)
-    node_pairs = [(a, b) for x, a in enumerate(binary) for b in binary[x + 1:]]
 
     def compute(cat):
         """Every requested statistic of one dataset, as flat arrays."""
@@ -774,29 +757,16 @@ def ppmc(fit, n: int = 1000, statistics=None, statistic=None, seed: int | None =
                 with warnings.catch_warnings():
                     warnings.simplefilter("ignore", RuntimeWarning)
                     out["biserial_sd"] = np.array([np.nanstd(bis[r], ddof=1) for r in binary])
-        if "odds_ratio" in wanted and binary:
-            out["odds_ratio"] = np.concatenate(
-                [_odds_ratio(views[r][0], views[r][1], views[r][0], views[r][1])[iu]
-                 for r in binary])
         if "mantel_haenszel" in wanted and binary:
             out["mantel_haenszel"] = np.concatenate(
                 [_mantel_haenszel(views[r][0], views[r][2], iu, bins, min_items)
                  for r in binary])
-        if "odds_ratio_between" in wanted and node_pairs:
-            out["odds_ratio_between"] = np.concatenate(
-                [_odds_ratio(views[a][0], views[a][1], views[b][0], views[b][1])[off]
-                 for a, b in node_pairs])
         if "category_counts" in wanted or "category_counts_chisq" in wanted:
             out["category_counts"] = _category_counts(cat, K).ravel()
         if custom:
             y = np.where(cat < 0, np.nan, cat.astype(float) + start)
             for key, fn in custom.items():
                 out[key] = np.atleast_1d(np.asarray(fn(y), dtype=float)).ravel()
-        for key in _LOG:
-            if key in out:                        # undefined when a ratio is 0
-                with np.errstate(divide="ignore"):
-                    lg = np.log(out[key])
-                out[key] = np.where(np.isfinite(lg), lg, np.nan)
         return out
 
     # ---- observed, then replicated ----------------------------------------
@@ -841,17 +811,10 @@ def ppmc(fit, n: int = 1000, statistics=None, statistic=None, seed: int | None =
                 "item_a": np.tile(items[iu[0]], len(binary)),
                 "item_b": np.tile(items[iu[1]], len(binary))}
 
-    ia, ib = np.where(off)
     labels = {
         "biserial": node_item,
         "biserial_sd": lambda: {"node": np.array([r + 1 for r in binary])},
-        "odds_ratio": node_pair,
         "mantel_haenszel": node_pair,
-        "odds_ratio_between": lambda: {
-            "node_a": np.repeat([a + 1 for a, _b in node_pairs], len(ia)),
-            "item_a": np.tile(items[ia], len(node_pairs)),
-            "node_b": np.repeat([b + 1 for _a, b in node_pairs], len(ia)),
-            "item_b": np.tile(items[ib], len(node_pairs))},
         "category_counts": lambda: {
             "category": np.repeat(_category_labels(spec, K, start), I + 1),
             "times_used": np.tile(np.arange(I + 1), K)},

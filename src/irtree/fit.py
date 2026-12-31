@@ -525,9 +525,8 @@ class IRTreeFit:
 
         Simulates ``n`` datasets (as :meth:`simulate`) and compares the real
         data with them on statistics the model is not forced to reproduce:
-        biserial correlations and their spread, odds ratios and
-        Mantel-Haenszel statistics of item pairs at each node, odds ratios of
-        item pairs between nodes, and how often each person used each
+        biserial correlations and their spread, Mantel-Haenszel statistics
+        of item pairs at each node, and how often each person used each
         category.  See :mod:`irtree.predictive`.
 
         Parameters
