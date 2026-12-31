@@ -655,14 +655,11 @@ def gibbs_b(
     if prior_lower is None and prior_upper is None:
         return rng.normal(mu_star, np.sqrt(sigma2_star))
 
-    sd_star = np.sqrt(sigma2_star)
-    lo_std  = (-np.inf if prior_lower is None else (prior_lower - mu_star) / sd_star)
-    hi_std  = ( np.inf if prior_upper is None else (prior_upper - mu_star) / sd_star)
-    p_lo = _Phi(lo_std)
-    p_hi = _Phi(hi_std)
-    U = p_lo + (p_hi - p_lo) * rng.uniform(size=I)
-    U = np.clip(U, 1e-14, 1.0 - 1e-14)
-    return mu_star + sd_star * _Phi_inv(U)
+    # In log space: a linear-space inverse CDF returns values outside the
+    # bounds when mu_star is more than ~7.6 sd away from them (see draw_slope).
+    lo = -np.inf if prior_lower is None else float(prior_lower)
+    hi = np.inf if prior_upper is None else float(prior_upper)
+    return np.clip(truncnorm_draw(mu_star, np.sqrt(sigma2_star), lo, hi, rng), lo, hi)
 
 # ---------------------------------------------------------------------------
 # SINGLE-NODE THRESHOLDS (grm) SAMPLER
@@ -1417,13 +1414,7 @@ def gibbs_theta_correlated(
 
         # Exact truncated draw per component via inverse CDF (no rejection
         # needed: independent components under a diagonal Sigma).
-        lo_std = (lo - mu_star) / sd_star if prior_lower is not None else np.full((P, D), -np.inf)
-        hi_std = (hi - mu_star) / sd_star if prior_upper is not None else np.full((P, D),  np.inf)
-        p_lo = _Phi(lo_std)
-        p_hi = _Phi(hi_std)
-        U = p_lo + (p_hi - p_lo) * rng.uniform(size=(P, D))
-        U = np.clip(U, 1e-14, 1.0 - 1e-14)
-        return mu_star + sd_star * _Phi_inv(U)
+        return np.clip(truncnorm_draw(mu_star, sd_star, lo, hi, rng), lo, hi)
 
     # --- General dense path -------------------------------------------------
     Sigma_inv = np.linalg.inv(Sigma)                    # [D x D], once
@@ -1462,14 +1453,7 @@ def gibbs_theta_correlated(
         # Ignores within-person correlation for these few persons, but is
         # strictly better than returning an out-of-bounds draw.
         sd = np.sqrt(np.diagonal(Sigma_p[pending], axis1=-2, axis2=-1))
-        m  = mu[pending]
-        lo_std = (lo - m) / sd if prior_lower is not None else np.full_like(m, -np.inf)
-        hi_std = (hi - m) / sd if prior_upper is not None else np.full_like(m,  np.inf)
-        p_lo = _Phi(lo_std)
-        p_hi = _Phi(hi_std)
-        U = p_lo + (p_hi - p_lo) * rng.uniform(size=m.shape)
-        U = np.clip(U, 1e-14, 1.0 - 1e-14)
-        theta[pending] = m + sd * _Phi_inv(U)
+        theta[pending] = np.clip(truncnorm_draw(mu[pending], sd, lo, hi, rng), lo, hi)
 
     return theta
 

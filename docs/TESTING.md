@@ -533,10 +533,11 @@ evidence.
 
 **Phase 2 (later): pytest mirror for others.** Once a notebook passes under your
 inspection, its assertions — already in `_harness` (§8) — are exposed as a
-`pytest` file so others run the identical check headless. Three of these already
-exist (`test_unit_conditionals`, `test_invariants`, `test_identifiability`) and
-can be read back into notebooks 10/20/30 for phase-1 inspection; they import the
-same `_harness`. The pure-`pytest` mirror is a thin wrapper, never a reimplementation.
+`pytest` file so others run the identical check headless. Three of these mirror
+notebooks 10, 20 and 30 (`test_unit_conditionals`, `test_invariants`,
+`test_identifiability`) and import the same `_harness`. The first goes further than
+its notebook: it covers every Gibbs draw, and it checks variances and covariances
+in Monte Carlo standard errors as well as means. The pure-`pytest` mirror is a thin wrapper, never a reimplementation.
 
 ---
 
@@ -551,15 +552,15 @@ tests/
                              #   analytic_normal_normal / analytic_theta_scalar / _mvn /
                              #     analytic_b_scalar / analytic_invgamma / analytic_beta_conjugate /
                              #     truncnorm_moments        (posteriors, re-derived from the model)
-                             #   draw_many / assert_mean / assert_var / assert_cov /
+                             #   draw_many / assert_mean / assert_moments / assert_var / assert_cov /
                              #     assert_bitwise / assert_finite / coverage_band  (checks)
                              #   simulate_probit_cell_means / simulate_augmented_Z  (generators)
                              #   [to add for Axis 2] simulate_tree / fit_and_coverage /
                              #     identifiability_probe
   test_module_outputs.py     # Axis 1 output, @pytest.mark.fast   (diagnostics + posterior, known chains)  [done]
-  test_unit_conditionals.py  # Axis 1 sampler output, @pytest.mark.fast                          [done]
+  test_unit_conditionals.py  # Axis 1 sampler output: every function of gibbs_samplers that draws  [done]
   test_invariants.py         # Axis 1 invariants, @pytest.mark.fast                              [done]
-  test_identifiability.py    # Probes, fast + @pytest.mark.slow sweeps                          [done]
+  test_identifiability.py    # Probes (beta, kappa, gamma), fast + two @pytest.mark.slow tests    [done]
   test_fit.py                # Axis 1 orchestration invariants, @pytest.mark.fast                 [done]
   test_marginal.py           # Axis 1 output: marginal likelihood vs a fixed fine grid            [done]
   test_model_comparison.py   # Axis 1 output: PSIS, k, stacking vs ArviZ; LOO, WAIC, DIC vs a
