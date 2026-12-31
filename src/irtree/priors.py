@@ -98,10 +98,10 @@ All three accept the same set of prior_spec values and apply the same rules:
 
     FixedCorrelation(rho=scalar)        — any G, fixed (not estimated)
     FixedCorrelation(rho=matrix)        — any G, fixed matrix (validated)
-    LKJPrior(eta)                       — any G, estimated via vine MH
+    LKJPrior(eta)                       — any G, estimated via slice sampling
     InverseWishartPrior(scale, df)      — any G, estimated via exact Gibbs
-    NormalPrior(..., lower=-1, upper=1) — G==2 only, Fisher-z MH
-    BetaPrior(..., lower=-1, upper=1)   — G==2 only, Fisher-z MH
+    NormalPrior(..., lower=-1, upper=1) — G==2 only, slice sampling
+    BetaPrior(..., lower=-1, upper=1)   — G==2 only, slice sampling
 
 G is the number of correlated dimensions or groups in one block:
 theta.correlation applies to each block of Constraints(theta_corr=...)
@@ -1149,7 +1149,7 @@ class Priors:
             LKJPrior             — valid for any G; bounds only when G == 2.
             FixedCorrelation     — valid for any G; a matrix must be [G x G], and a
                                    scalar must exceed -1/(G-1) (positive definite).
-            Bounded scalar prior — valid only when G == 2 (Fisher-z MH).
+            Bounded scalar prior — valid only when G == 2.
                                    NotImplementedError when G > 2.
                                    UserWarning when bounds missing or outside (−1, 1).
             Anything else        — TypeError.
@@ -1195,7 +1195,7 @@ class Priors:
                     f"correlation); got G={G}. Remove lower/upper.")
             return
 
-        # Scalar-bounded prior (NormalPrior, BetaPrior, …) — Fisher-z MH path.
+        # Scalar-bounded prior (NormalPrior, BetaPrior, …).
         # The "is it a PriorSpec at all?" check is not here: it is a universal
         # precondition enforced once in set() (and every internal caller passes
         # a resolved prior, which is always a PriorSpec). The assertion below is
@@ -1209,7 +1209,7 @@ class Priors:
         if G is not None and G > 2:
             raise NotImplementedError(
                 f"Bounded scalar priors on '{param}' are only supported when "
-                f"G == 2 (Fisher-z MH path).  For G > 2 use LKJPrior(eta) or "
+                f"G == 2.  For G > 2 use LKJPrior(eta) or "
                 f"InverseWishartPrior.  Got: {type(prior_spec).__name__} with G={G}."
             )
         # G == 2 or G unknown — warn if bounds missing or outside (−1, 1)
@@ -1217,7 +1217,7 @@ class Priors:
             warnings.warn(
                 f"The prior on '{param}' has support outside (−1, 1).  "
                 f"Any draw outside this range makes the correlation matrix "
-                f"non-positive-definite and will be rejected by the MH step.  "
+                f"non-positive-definite and is never accepted.  "
                 f"Consider adding lower=-1, upper=1 bounds.",
                 UserWarning,
                 stacklevel=3,
@@ -1543,11 +1543,11 @@ class Priors:
                 )
             elif isinstance(item_spec, LKJPrior):
                 estimated_tag = (
-                    "[estimated — MH; chain columns [key].rho_gN_i_j "
+                    "[estimated — slice sampling; chain columns [key].rho_gN_i_j "
                     "resolved at fit time]"
                 )
             else:
-                estimated_tag = "[estimated — Fisher-z MH (G=2); resolved at fit time]"
+                estimated_tag = "[estimated — slice sampling (G=2); resolved at fit time]"
             print(
                 f"  {item_label:<20}{item_spec.display(item_corr_key)} "
                 f"[{level}]   {estimated_tag}"

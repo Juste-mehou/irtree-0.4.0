@@ -397,7 +397,7 @@ $\mu_g$ is the intercept of its b-group: a constant covariate used by the whole 
 
 When traits are independent (`FixedCorrelation(rho=0)`; the default is `LKJPrior(eta=1)`), $\Sigma = \mathrm{diag}(\sigma^{2}_{1}, \ldots, \sigma^{2}_{D})$. There is no joint update. Each estimated $\sigma^{2}_{d}$ is updated independently via §2.7, and `gibbs_theta_correlated` takes its elementwise path.
 
-With an estimated correlation there are two priors. The default separation strategy $\Sigma = DRD$ keeps the priors on the variances and on the correlation matrix (LKJ, MH, §3.3) factored; given $R$, each variance is then updated by MH (§2.7), since its full conditional is no longer inverse-gamma. An `InverseWishartPrior` on `theta.correlation` instead draws each block's full covariance in one conjugate step (§2.14); its prior on variances and correlations is entangled, so it is opt-in.
+With an estimated correlation there are two priors. The default separation strategy $\Sigma = DRD$ keeps the priors on the variances and on the correlation matrix (LKJ, §3.3) factored; given $R$, each variance is then updated by MH (§2.7), since its full conditional is no longer inverse-gamma. An `InverseWishartPrior` on `theta.correlation` instead draws each block's full covariance in one conjugate step (§2.14); its prior on variances and correlations is entangled, so it is opt-in.
 
 ### 2.10 $\tau_{i,k}$ — GRM thresholds, Normal prior
 
@@ -654,7 +654,7 @@ $$\boxed{\Sigma \mid x_{1:N} \sim \mathrm{InvWishart}(\Psi_0 + S,\; \nu_0 + N).}
 
 One `scipy.stats.invwishart.rvs()` call per iteration — no MH, no tuning.
 
-**Trade-off vs the DRD separation.** When $\Sigma = DRD$ (diagonal $D$, correlation matrix $R$), each variance $\sigma^2_d$ (MH given $R$, §2.7) and the correlation matrix $R$ (MH) are updated separately. The InvWishart replaces both with a single draw. The cost is that the prior on variances and the prior on correlations are entangled: shrinking correlations toward zero also affects the variance estimates. For this reason the DRD approach is the default and InvWishart is opt-in.
+**Trade-off vs the DRD separation.** When $\Sigma = DRD$ (diagonal $D$, correlation matrix $R$), each variance $\sigma^2_d$ (MH given $R$, §2.7) and the correlation matrix $R$ (§3.3) are updated separately. The InvWishart replaces both with a single draw. The cost is that the prior on variances and the prior on correlations are entangled: shrinking correlations toward zero also affects the variance estimates. For this reason the DRD approach is the default and InvWishart is opt-in.
 
 Implemented in `gibbs_samplers.gibbs_Sigma_invwishart()`.
 
@@ -662,7 +662,7 @@ Implemented in `gibbs_samplers.gibbs_Sigma_invwishart()`.
 
 ## 3. Non-conjugate parameters (Metropolis-Hastings)
 
-For these parameters no closed-form posterior exists. We derive the log posterior and use it as the MH target.
+For these parameters no closed-form posterior exists. We derive the log posterior and use it as the target of a Metropolis-Hastings step, or, for correlations (§3.3), of a slice-sampling step.
 
 ### 3.1 $a_{ir}$ — 2PL/3PL discrimination, LogNormal prior (opt-in, MH)
 
@@ -826,17 +826,27 @@ $$\log p(\rho \mid \theta, \sigma) = \left(\eta - 1 - \frac{P}{2}\right)\log(1-\
 
 **Step 4.** Why no conjugate form. $\rho$ appears both as $\log(1-\rho^{2})$ and inside $1/(1-\rho^{2})$ multiplied by a linear term in $\rho$. That combination is not the kernel of any standard distribution on $(-1, 1)$.
 
-**MH target:**
+**Target:**
 
 $$\boxed{\log p(\rho \mid \theta, \sigma) = \left(\eta - 1 - \frac{P}{2}\right)\log(1-\rho^{2}) - \frac{1}{2(1-\rho^{2})}\sum_{p}\left(\frac{\theta_{p1}^{2}}{\sigma_{1}^{2}} - \frac{2\rho\theta_{p1}\theta_{p2}}{\sigma_{1}\sigma_{2}} + \frac{\theta_{p2}^{2}}{\sigma_{2}^{2}}\right).}$$
 
-Proposal: random walk on $z = \mathrm{arctanh}(\rho)$. This maps $(-1,1)$ to $\mathbb{R}$. The Jacobian $|d\rho/dz| = 1-\rho^{2}$ must be included in the MH ratio: it is evaluated at $\rho^*$ and at $\rho$ and does not cancel. Without it $\rho$ is biased toward $\pm 1$. Implemented in `mcmc_sampler._mh_rho_fisher_z()`.
+**Update: one slice-sampling draw** (Neal, 2003). The $P$ rows enter only through two numbers, $\sum_p (y_{p1}^2 + y_{p2}^2)$ and $\sum_p y_{p1}y_{p2}$ with $y_{pd} = \theta_{pd}/\sigma_d$. Once these are known the density costs nothing to evaluate, so a draw that needs several evaluations is as cheap as one random-walk step. The update works in $z = \mathrm{arctanh}(\rho)$, which maps $(-1,1)$ to $\mathbb{R}$ and adds the Jacobian $|d\rho/dz| = 1-\rho^{2}$:
 
-**More than two dimensions.** For a block of $G > 2$ dimensions the correlation matrix is written through its $G(G-1)/2$ partial correlations (the vine/Cholesky parameterization of Lewandowski, Kurowicka and Joe, 2009), under which the LKJ density factorizes as
+$$f(z) = \log p(\rho \mid \theta, \sigma) + \log(1-\rho^2), \qquad \rho = \tanh z.$$
 
-$$\log p(R) \propto \sum_{k=1}^{G-1}\Bigl(\eta - 1 + \tfrac{G-k-1}{2}\Bigr)\sum_{j} \log(1 - z_{jk}^{2}),$$
+(Without the Jacobian, $\rho$ would be biased toward $\pm 1$.) From the current $z_0$:
 
-and each partial correlation $z_{jk}$ is updated in turn by the same Fisher-$z$ random walk, with the MVN likelihood of all $P$ rows. The chain stores the marginal correlations. Implemented in `mcmc_sampler._mh_correlation_vine()`.
+1. draw a level $\ell = f(z_0) + \log U$, $U \sim \mathrm{Uniform}(0,1)$;
+2. place an interval of width $4/\sqrt{P+4}$, about four standard deviations of $z$ given $\theta$, at random around $z_0$, and extend it by that width at each end until $f < \ell$ there;
+3. draw $z$ uniformly from the interval until $f(z) > \ell$, cutting the interval at each point that fails.
+
+This leaves $f$ invariant whatever the width, so nothing is tuned, and the new $\rho$ hardly depends on the old one (lag-1 correlation about 0.02 given $\theta$ and $\sigma$). What remains of the autocorrelation of $\rho$ in the chain comes from $\theta$: given the traits, $\rho$ is known much better than it is from the responses. $|z|$ is kept below 10, so that $\Sigma$ can always be inverted. Implemented in `mcmc_sampler._slice_correlation()`.
+
+**More than two dimensions.** For a block of $G > 2$ dimensions the correlation matrix is written through its $G(G-1)/2$ partial correlations $z_{jk}$, $j > k$ (the vine/Cholesky parameterization of Lewandowski, Kurowicka and Joe, 2009): $R = LL^\top$ with $L_{jk} = z_{jk}\prod_{m<k}(1-z_{jm}^2)^{1/2}$ and $L_{jj} = \prod_{m<j}(1-z_{jm}^2)^{1/2}$, so that $|R| = \prod_{j>k}(1-z_{jk}^2)$. The LKJ density then factorizes as
+
+$$\log p(R) \propto \sum_{k=1}^{G-1}\Bigl(\eta - 1 + \tfrac{G-k-1}{2}\Bigr)\sum_{j} \log(1 - z_{jk}^{2}).$$
+
+Each partial correlation in turn gets the slice update above, on $\mathrm{arctanh}(z_{jk})$, with the likelihood $-\tfrac P2\log|R| - \tfrac12\mathrm{tr}(R^{-1}S)$, $S = \sum_p y_p y_p^\top$. The chain stores the marginal correlations. Implemented in `mcmc_sampler._slice_correlation_matrix()`.
 
 **Where it runs.** Once per θ correlation block (§2.6), and with the same functions for the b- and a-correlation groups (on the $b_i$, or the centred $a_i$, as the rows). A bounded Normal prior on $\rho$ (`NormalPrior(mean=0, variance=..., lower=-1, upper=1)`, density $\propto \exp(-(\rho-m)^2/2v)$ on the bounds) or a shifted Beta (`BetaPrior(alpha, beta, lower=-1, upper=1)`, the Beta density of $(\rho - l)/(u - l)$) is accepted in place of the LKJ term for two members only (neither has a vine form, so $G > 2$ raises `NotImplementedError`). This holds for θ blocks and for b- and a-correlation groups (`_corr_log_prior_fn`).
 
@@ -1122,7 +1132,7 @@ Defaults are marked (default). "Gibbs" means an exact draw from the full conditi
 | $a$-group variance, uncorrelated (`force=True`) | variance slot of TruncNormal $a$ | none (truncation normalizer) | MH on $\log v$ | 4a |
 | $c_{ir}$, probit 3PL (Béguin–Glas) | Beta(5, 17) (default) | Beta | Gibbs | 3.2 |
 | $c_{ir}$, logit 3PL | same | none | MH on logit $c$ | 3.4 |
-| $\rho$ / $R$ (θ blocks, b- and a-correlation) | LKJ$(\eta)$, or bounded Normal ($G=2$) | none | MH on Fisher-$z$ (vine for $G>2$) | 3.3 |
+| $\rho$ / $R$ (θ blocks, b- and a-correlation) | LKJ$(\eta)$, or bounded Normal or Beta ($G=2$) | none | slice draw on $\mathrm{arctanh}(\rho)$ (one partial correlation at a time for $G>2$) | 3.3 |
 | $\Sigma_\theta$ (per block), $\Sigma_b$, $\Sigma_a$ | InvWishart$(\Psi_0, \nu_0)$ (opt-in) | Inverse-Wishart | Gibbs | 2.14 |
 | $b_{i}$ across a b-correlation group | $\mathcal{N}_{G}(\mathbf{0}, \Sigma_{b})$ | Multivariate Normal (probit groups) | Gibbs; MH for logit groups | 2.12 |
 | $a_{i}$ across an a-correlation group | $\mathcal{N}_{G}(\mu_a, \Sigma_a)$ on $(0,\infty)^G$ | Truncated Normal per component | Gibbs (componentwise); MH for logit groups | 2.13 |

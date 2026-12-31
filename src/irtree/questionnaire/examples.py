@@ -633,20 +633,37 @@ def _mh_nodes(ctx) -> bool:
     return any(ctx.model(r) in _MH_MODELS for r in range(1, ctx.R + 1))
 
 
-def _uses_mh(ctx) -> bool:
-    """Any MH block at all: MH nodes, an estimated correlation, or an MH-updated variance or slope."""
-    if _mh_nodes(ctx):
-        return True
-    correlated = ctx.v("Q3.3")
-    if correlated is None:
-        correlated = ctx.D >= 2                          # the default: LKJ(1) on the traits
-    if correlated:
-        fams = ctx.v("Q3.3a") or (["theta"] if ctx.D >= 2 else [])
-        if any((ctx.v(f"Q3.3c.prior[{f}]") or "lkj") in ("lkj", "normal2", "beta2") for f in fams):
+def _variance_estimated(ctx, fam, member) -> bool:
+    """Whether the variance of a correlated trait, or of a node's correlated locations or slopes, is estimated."""
+    at = [r for r in range(1, ctx.R + 1) if ctx.trait_of(r) == member] if fam == "theta" else [member]
+    if fam in (ctx.v("Q3.1") or []) and ctx.v(f"Q3.2.scope[{fam}]") in {"all", *(f"node{r}" for r in at)}:
+        return fam != "a" and ctx.v(f"Q3.2.variance[{fam}]") != "fixed"
+    return fam != "theta" or not all(ctx.has_slopes(r) for r in at)      # default: 1 if all nodes have slopes
+
+
+def _tunes_a_step(ctx) -> bool:
+    """Whether any update has a step size to tune; without one the burn-in is a fixed 600 iterations.
+
+    Exact draws have none, and neither have the draws of correlations.
+    """
+    for r in range(1, ctx.R + 1):                        # a logit node, or the thresholds of a probit GRM
+        probit_grm = ctx.model(r) in ("grm", "grm-slopes")
+        if ctx.outcomes(r) > 2 if probit_grm else ctx.model(r) not in ("rasch", "2pl", "3pl"):
             return True
-    sel = ctx.v("Q3.1") or []
-    return ("a.variance" in sel or ctx.v("Q3.2.family[a]") == "lognormal"
-            or any(ctx.v(f"Q3.2.variance[{p}]") == "halfnormal" for p in sel))
+    if ("a.variance" in (ctx.v("Q3.1") or []) or ctx.v("Q3.2.family[a]") == "lognormal"
+            or ctx.v("Q3.2.variance[theta]") == "halfnormal"):
+        return True
+    # Estimated variances of correlated parameters, unless an inverse-Wishart
+    # prior draws them together with the correlation.
+    families = ctx.v("Q3.3a") or (["theta"] if ctx.D >= 2 and ctx.v("Q3.3") is not False else [])
+    for fam in families:
+        prior = ctx.v(f"Q3.3c.prior[{fam}]") or "lkj"
+        if prior == "invwishart" or (prior == "fixed" and fam != "a" and ctx.v(f"Q3.3c.rho[{fam}]") == 0):
+            continue
+        blocks = ctx.v(f"Q3.3b[{fam}]") or [range(1, ctx.D + 1)]
+        if any(_variance_estimated(ctx, fam, m) for block in blocks for m in block):
+            return True
+    return False
 
 
 def _iters(ctx, idx, options):
@@ -660,9 +677,9 @@ def _n_warmup(ctx, idx, options):
     if ctx.v("Q5.2") == "fixed":
         n = max(1, min(500, iters // 4))
         return Example(str(n), f"adapt for {n} of the {iters} iterations, keep the rest")
-    if not _uses_mh(ctx):
-        return Example("0", "no MH step in this model: 0 gives the 600-iteration burn-in")
-    return Example(str(max(1, iters // 2)), f"cap the MH warm-up at half of the {iters} iterations; 0 = automatic")
+    if not _tunes_a_step(ctx):
+        return Example("0", "no step size to tune in this model: 0 gives the 600-iteration burn-in")
+    return Example(str(max(1, iters // 2)), f"cap the warm-up at half of the {iters} iterations; 0 = automatic")
 
 
 def _min_keep(ctx, idx, options):

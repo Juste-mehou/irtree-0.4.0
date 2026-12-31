@@ -12,11 +12,11 @@ traits, difficulties, GRM thresholds, discriminations under the default
 truncated-Normal prior, 3PL guessing (Béguin–Glas), covariate effects and missing
 covariate values. **Metropolis–Hastings** is used only where no closed-form
 conditional exists: every parameter of logit, GPCM and custom nodes,
-discriminations under a LogNormal prior, non-conjugate variances and LKJ
-correlations. Extra moves (trait and item steps with the latent responses
-integrated out at probit nodes, a Cowles threshold step, location and scale moves and
-interweaving between covariate effects and the parameters they shift) keep the
-chains mixing.
+discriminations under a LogNormal prior and non-conjugate variances. LKJ
+correlations are drawn by slice sampling. Extra moves (trait and item steps with
+the latent responses integrated out at probit nodes, a Cowles threshold step,
+location and scale moves and interweaving between covariate effects and the
+parameters they shift) keep the chains mixing.
 
 It was built for the *IRTree Model of Disengagement* (jointly estimating
 test-taking effort and ability from rapid-guessing patterns), but supports

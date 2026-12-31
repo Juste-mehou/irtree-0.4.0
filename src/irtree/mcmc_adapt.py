@@ -9,15 +9,15 @@ This module tunes every Metropolis-Hastings block in the sampler: probit
 discriminations with a LogNormal prior, every parameter of logit/GPCM nodes
 (theta person-wise, b item-wise, a, c), Cowles threshold steps, covariate
 coefficients and missing covariates used by logit nodes, estimated a
-variances, the variances of correlated traits and location groups, HalfNormal
-sigma2, and correlations under an LKJ or bounded scalar prior.  Each block's target
-acceptance depends on how many parameters it proposes jointly
-(``target_accept``: 0.441 for one, falling to 0.234 for six or more); the
-vectorized per-person and per-item blocks adapt one shared step on the mean
-acceptance across their units.
+variances, the variances of correlated traits and location groups, and
+HalfNormal sigma2.  Each block's target acceptance depends on how many
+parameters it proposes jointly (``target_accept``: 0.441 for one, falling to
+0.234 for six or more); the vectorized per-person and per-item blocks adapt
+one shared step on the mean acceptance across their units.
 
-A pure-Gibbs chain (binary probit nodes with conjugate priors and no estimated
-correlation) has no MH block, so this module is not called; such chains still discard a burn-in of n_warmup
+Correlations, and the first moves of traits and items at probit nodes, have no
+step size.  A chain without any (such as 2PL and 3PL probit nodes under the
+default priors) does not call this module; it discards a burn-in of n_warmup
 iterations (at least 2*M*W in evidence mode; see mcmc_sampler.run_chain).
 
 FIRST PRINCIPLES: WHY ROBBINS-MONRO ON log(ℓ)?
@@ -359,7 +359,7 @@ class AdaptState:
     """State of the Robbins-Monro step-size adaptation for one MH block.
 
     One ``AdaptState`` is created per MH block of the sampler (see the
-    module docstring); pure-Gibbs parameters have none.  A vectorized
+    module docstring); other updates have none.  A vectorized
     per-unit block (persons or items) shares one state, adapted on the mean
     acceptance across its units.
 

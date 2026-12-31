@@ -162,7 +162,8 @@ class IRTreeFit:
     n_warmup : int
         Iterations discarded per chain.  In evidence mode this is the
         effective warm-up (the latest point at which every block of every
-        chain had frozen, or the pure-Gibbs burn-in), not the argument.
+        chain had frozen, or the burn-in of a model with nothing to tune),
+        not the argument.
     constraints : Constraints or None
         Sharing and correlation constraints used for the fit (needed again
         to read the chain: to_logit(), loo(), waic(), dic(), simulate(),
@@ -937,10 +938,10 @@ def irtree_fit(
         Total iterations per chain (warmup + sampling).
     n_warmup : int
         Iterations discarded before draws are kept.  In warmup_mode="evidence"
-        it is the CAP of the MH warm-up (0 => auto) for models with MH blocks,
-        and the burn-in length for pure-Gibbs models (binary probit Rasch,
-        2PL and 3PL nodes with conjugate priors and no estimated correlation;
-        GRM nodes add a Cowles MH step): the value clamped to
+        it is the CAP of the warm-up (0 => auto) for models with step sizes to
+        tune, and the burn-in length for models without any (such as 2PL and
+        3PL probit nodes under the default priors; estimated variances of
+        correlated parameters need tuning): the value clamped to
         [2·M·W, n_iter - min_keep·thin_by], or 2·M·W = 600 when 0.
     warmup_mode : str
         "evidence" (default): each MH block freezes when its acceptance rate
@@ -950,8 +951,8 @@ def irtree_fit(
         consecutive stable windows of W = 100 iterations, so no earlier than
         iteration 300.  Every model needs n_iter >= ~1600
         (2·M·W + min_keep·thin_by): room for a warm-up of up to 600
-        iterations (the cap's floor; also the default pure-Gibbs burn-in)
-        plus min_keep kept draws.
+        iterations (the cap's floor; also the default burn-in when nothing is
+        tuned) plus min_keep kept draws.
         "fixed": adapt for exactly n_warmup iterations, then freeze — use it
         with a small n_warmup for short diagnostic runs.
         Per-block freeze times are in each chain's ``result.frozen_at``.

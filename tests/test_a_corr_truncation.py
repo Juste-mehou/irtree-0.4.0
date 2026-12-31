@@ -117,10 +117,10 @@ def test_rho_update_targets_the_truncated_posterior():
     m_C, sd_C = _grid_stats(grid, np.array([loglik(r) + prior_C(r) for r in grid]))
 
     r, draws = 0.0, []
-    for _ in range(20000):
-        r, _ = ms._mh_rho_fisher_z(A_c, list(var), r, prior_C, 0.4, rng)
+    for _ in range(8000):
+        r = ms._slice_correlation(A_c, var, r, prior_C, rng)
         draws.append(r)
-    d = np.array(draws[2000:])
+    d = np.array(draws[100:])
     assert abs(d.mean() - m_C) < 4.0 * sd_C / math.sqrt(ess(d)[0])
     assert abs(d.std() / sd_C - 1.0) < 0.08
 

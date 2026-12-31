@@ -16,6 +16,7 @@ import numpy as np
 import pandas as pd
 
 from irtree.questionnaire import AnswerError, Form, parse_text
+from irtree.questionnaire.examples import _tunes_a_step
 
 CUSTOM_TREES = [
     # (K, R, outcomes, mapping, node_to_latent choices)
@@ -180,6 +181,15 @@ def random_path(seed: int, on_question=None) -> Form:
             else:
                 raise
     return form
+
+
+def check_tuning(form: Form, fit) -> bool:
+    """The form says which models have a step size to tune (else the burn-in is
+    fixed); the blocks of the sampler must agree.  The inverse-Wishart proposal
+    of correlated slopes only reports how often it is accepted."""
+    tuned = {k for k in fit.results[0].accept_rates if not k.startswith("a.cov_mh_")}
+    assert _tunes_a_step(form._walk()[1]) == bool(tuned), tuned
+    return bool(tuned)
 
 
 def mixed_link_refusal(kind, info) -> bool:
