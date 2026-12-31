@@ -67,7 +67,9 @@ handled in one place.
    Sigma^{-1} and every node on the dimension in the target.
 5. Location move: theta_d, the b-groups on d and the GRM latent responses
    (with their estimated means) shifted by a common c drawn from its exact
-   conditional (Liu & Sabatti 2000).
+   conditional (Liu & Sabatti 2000).  Then the scale move, on dimensions
+   whose nodes all have slopes: theta, b and the coefficients times c, the
+   slopes over c, with log c drawn from the priors (_ScaleTerms).
 6. sigma2 (gibbs_sigma2 or _mh_sigma2_halfnormal on uncorrelated
    dimensions; _mh_dr_variance on dimensions correlated under LKJ or a fixed
    non-zero correlation; fixed values are used as given; read from Sigma
@@ -190,6 +192,7 @@ from irtree.data_prep import PreparedData
 from irtree.likelihood import init_cache, recompute_node
 from irtree.mcmc_adapt import adapt_step, make_adapt_state, target_accept
 from irtree.node_models import (
+    CustomNode,
     GPCMNode,
     GRMNode,
     NodeBParams,
@@ -2028,6 +2031,131 @@ def _mh_traits_collapsed(theta, prec, lin, cells, rng):
     return np.where(accepted[:, None], q_new, q), accepted
 
 
+class _ScaleTerms:
+    """Log density of u = log c in the scale move, up to a constant.
+
+    The move multiplies traits, locations and coefficients by c and divides
+    the slopes by c.  No likelihood term changes, so the conditional of c is
+    the product of the priors at the moved values and the Jacobian of the move
+    (Liu and Sabatti, 2000; the density is taken in u, the invariant measure of
+    the group).  Every prior in use gives a term of one of the forms in
+
+        f(u) = lin u + quad u^2 + c1 e^u + c2 e^2u + w1 e^-u + w2 e^-2u
+
+    on [lo, hi], where slope bounds can cut the range.
+    """
+
+    __slots__ = ("lin", "quad", "c1", "c2", "w1", "w2", "lo", "hi")
+
+    def __init__(self):
+        self.lin = self.quad = self.c1 = self.c2 = self.w1 = self.w2 = 0.0
+        self.lo, self.hi = -math.inf, math.inf
+
+    def __call__(self, u):
+        if not self.lo <= u <= self.hi:
+            return -math.inf
+        c = math.exp(u)
+        return (self.lin * u + self.quad * u * u + self.c1 * c + self.c2 * c * c
+                + self.w1 / c + self.w2 / (c * c))
+
+    def gaussian(self, quadratic, linear, n):
+        """n values times c, with log density -1/2 quadratic c^2 + linear c."""
+        self.c2 -= 0.5 * float(quadratic)
+        self.c1 += float(linear)
+        self.lin += n
+
+    def normal(self, x, mean, var, mean_moves, var_moves):
+        """x ~ N(mean, var), times c.  An estimated mean moves by the factor c
+        and an estimated variance by c^2 with the values they describe."""
+        x = np.asarray(x, dtype=np.float64)
+        if mean_moves:
+            if not var_moves:
+                self.gaussian(np.sum((x - mean) ** 2) / var, 0.0, x.size)
+            # else (x - mean)^2 / var is unchanged, and the normalizer of the
+            # prior cancels the Jacobian
+        elif var_moves:                      # (x - mean / c)^2 / var
+            self.w1 += mean * float(np.sum(x)) / var
+            self.w2 -= 0.5 * x.size * mean * mean / var
+        else:
+            self.gaussian(np.sum(x * x) / var, mean * np.sum(x) / var, x.size)
+
+    def inverse_gamma(self, var, alpha, beta):
+        """A variance with an inverse-gamma prior, times c^2."""
+        self.lin -= 2.0 * alpha
+        self.w2 -= beta / var
+
+    def half_normal_sd(self, var, scale):
+        """A standard deviation (given as its square) with a HalfNormal prior,
+        times c."""
+        self.c2 -= 0.5 * var / scale ** 2
+        self.lin += 1.0
+
+    def slopes(self, a, prior):
+        """Slopes divided by c, under a (truncated) Normal or LogNormal prior."""
+        a = np.asarray(a, dtype=np.float64)
+        mean, var = float(prior.mean), float(prior.variance)
+        if isinstance(prior, LogNormalPrior):              # Normal in log a
+            self.lin += float(np.sum(np.log(a) - mean)) / var
+            self.quad -= 0.5 * a.size / var
+            return
+        self.w2 -= 0.5 * float(np.sum(a * a)) / var
+        self.w1 += mean * float(np.sum(a)) / var
+        self.lin -= a.size
+        if prior.lower is not None and prior.lower > 0:    # a / c >= lower
+            self.hi = min(self.hi, math.log(float(a.min()) / prior.lower))
+        if prior.upper is not None:
+            self.lo = max(self.lo, math.log(float(a.max()) / prior.upper))
+
+
+def _slice_from_zero(f, width, rng):
+    """One slice-sampling update (Neal, 2003) of a scalar with log density f,
+    from the current value 0: stepping out in intervals of ``width``, then
+    shrinking.  It leaves f invariant whatever the width."""
+    level = f(0.0) + math.log(rng.uniform())
+    if not level > -math.inf:       # a slope rounded onto the wrong side of its bound
+        return 0.0
+    left = -width * rng.uniform()
+    right = left + width
+    while f(left) > level:
+        left -= width
+    while f(right) > level:
+        right += width
+    while True:
+        u = left + (right - left) * rng.uniform()
+        if f(u) > level:
+            return u
+        if u < 0.0:
+            left = u
+        else:
+            right = u
+
+
+def _scale_move_sets(node_models, dim_to_nodes, shared_groups, correlated_nodes):
+    """Sets of dimensions whose scale the scale move can change.
+
+    Dimensions linked by a shared parameter (``shared_groups``: the node groups
+    of slopes, locations and coefficients) can only move together.  A set
+    qualifies when every node on it has slopes to absorb the change, no slope
+    or location of it is correlated with another node's
+    (``correlated_nodes``), and no node is a CustomNode, whose likelihood may
+    depend on its parameters in another way.
+    """
+    D = len(dim_to_nodes)
+    label = list(range(D))
+    node_dim = {r: d for d, nodes in enumerate(dim_to_nodes) for r in nodes}
+    for group in shared_groups:
+        linked = {label[node_dim[r]] for r in group}
+        label = [min(linked) if x in linked else x for x in label]
+    sets = []
+    for x in sorted(set(label)):
+        dims = [d for d in range(D) if label[d] == x]
+        nodes = [r for d in dims for r in dim_to_nodes[d]]
+        if all(node_models[r].has_discrimination and not isinstance(node_models[r], CustomNode)
+               and r not in correlated_nodes for r in nodes):
+            sets.append(dims)
+    return sets
+
+
 # ===========================================================================
 # Inline MH helpers
 # ===========================================================================
@@ -3428,6 +3556,34 @@ def run_chain(
         # Setup is complete and its warnings have been raised; no iteration runs.
         return None
 
+    def _coef_prior(kind, g, rep):
+        """(tau2, hyperprior-or-None, prior mean) for a coefficient group."""
+        pr = priors.resolve(kind, rep)
+        v = getattr(pr, "variance", 1.0)
+        mu0 = float(getattr(pr, "mean", 0.0))
+        if isinstance(v, InvGammaPrior):
+            return float(params[f"{kind}.variance"][g]), v, mu0
+        return float(v), None, mu0
+
+    # Dimensions for the scale move, with the parameter groups that move along:
+    # (dims, a-groups, b-groups, {kind: coefficient groups}).
+    _coef_groups = ({} if cov_index is None else
+                    {"beta": cov_index.x_groups, "kappa": cov_index.q_groups,
+                     "gamma": cov_index.w_groups})
+    _scale_sets = []
+    for dims_ in _scale_move_sets(
+            node_models, dim_to_nodes,
+            [*a_groups, *b_groups, *(grp for grps in _coef_groups.values() for grp in grps)],
+            {r for r in range(R) if a_node_in_a_corr[r] or b_node_in_b_corr[r]}):
+        nodes_ = {r for d_ in dims_ for r in dim_to_nodes[d_]}
+        _scale_sets.append((
+            dims_, sorted({a_node_to_g[r] for r in nodes_}), sorted({b_node_to_g[r] for r in nodes_}),
+            {kind: [g for g, grp in enumerate(grps) if grp and grp[0] in nodes_]
+             for kind, grps in _coef_groups.items()}))
+    # Dimensions whose variance is a parameter of its own: it moves along.
+    _sd_moves = {d_ for d_ in range(D) if sigma2_prior_type[d_] in ("invgamma", "halfnormal")
+                 and (not using_invwishart_theta or d_ in _th_free_dims)}
+
     _reporter = ProgressReporter(
         n_iter=n_iter, n_warmup=n_warmup, enabled=progress,
         callback=progress_callback, min_interval=progress_min_interval,
@@ -4644,7 +4800,82 @@ def run_chain(
             prec_b, lin_b = _shift_terms(d_)
             prec_c, lin_c = prec_c + prec_b, lin_c + lin_b
             _apply_shift(d_, rng.normal(lin_c / prec_c, 1.0 / np.sqrt(prec_c)))
-        if _shift_dims:
+
+        # === Scale move along the trait/slope ridge =======================
+        # Multiplying theta, the locations and the coefficients of a set of
+        # dimensions by c, and dividing its slopes by c, leaves every
+        # linear predictor a (theta - b + offset), every cut point a tau, Z and
+        # every likelihood unchanged.  c is drawn from its conditional, which
+        # involves the priors only (_ScaleTerms).  Estimated location means and
+        # all estimated variances of the moved parameters move along, so that
+        # their priors do not hold the values back.
+        for dims_, a_gs, b_gs, coef_gs in _scale_sets:
+            terms = _ScaleTerms()
+            held = [d_ for d_ in dims_ if d_ not in _sd_moves]
+            if held:
+                rest = [d_ for d_ in range(D) if d_ not in held]
+                th_h = np.column_stack([params["theta"][d_] for d_ in held])
+                quad_ = np.sum((th_h @ _Lam_theta[np.ix_(held, held)]) * th_h)
+                cross_ = (0.0 if not rest else -np.sum(
+                    (th_h @ _Lam_theta[np.ix_(held, rest)])
+                    * np.column_stack([params["theta"][d_] for d_ in rest])))
+                terms.gaussian(quad_, cross_, P * len(held))
+            for d_ in dims_:
+                if d_ in _sd_moves and sigma2_prior_type[d_] == "invgamma":
+                    terms.inverse_gamma(params["sigma2"][d_], sigma2_alpha[d_], sigma2_beta_prior[d_])
+                elif d_ in _sd_moves:
+                    terms.half_normal_sd(params["sigma2"][d_], halfnormal_scale[d_])
+            for g in b_gs:
+                for which, hp in _b_hyper[g].items():
+                    mu_, v_ = _b_prior(g, which)
+                    vhp = _b_vhyper[g][which]
+                    terms.normal(_b_slot(params["b"][g], which), mu_, v_,
+                                 mean_moves=hp is not None, var_moves=vhp is not None)
+                    if hp is not None:
+                        terms.normal(mu_, hp[0], hp[1], mean_moves=False, var_moves=False)
+                    if vhp is not None:
+                        terms.inverse_gamma(v_, vhp.alpha, vhp.beta)
+            for kind, gs in coef_gs.items():
+                for g in gs:
+                    v_, vhp, mu_ = _coef_prior(kind, g, _coef_groups[kind][g][0])
+                    terms.normal(params[kind][g], mu_, v_, mean_moves=False,
+                                 var_moves=vhp is not None)
+                    if vhp is not None:
+                        terms.inverse_gamma(v_, vhp.alpha, vhp.beta)
+            for g in a_gs:
+                a_g = np.asarray(params["a"][g], dtype=np.float64)
+                terms.slopes(a_g[:1] if _common_a[a_reps[g]] else a_g, _a_prior_now(a_reps[g]))
+            # The width only affects the number of evaluations.  Held traits
+            # pin c to within about 1 / sqrt(2 P) each; the other priors do not.
+            u_ = _slice_from_zero(terms, 4.0 / math.sqrt(2.0 * P * len(held)) if held else 1.0, rng)
+            c_ = math.exp(u_)
+            for d_ in dims_:
+                params["theta"][d_] = params["theta"][d_] * c_
+                if d_ in _sd_moves:
+                    params["sigma2"][d_] = float(params["sigma2"][d_]) * c_ * c_
+                    if sigma2_prior_type[d_] == "halfnormal":
+                        params["log_sigma"][d_] = float(params["log_sigma"][d_]) + u_
+            for g in b_gs:
+                bv = params["b"][g]
+                if isinstance(bv, NodeBParams):
+                    bv.b_binary = np.asarray(bv.b_binary) * c_
+                    bv.b_poly = np.asarray(bv.b_poly) * c_
+                else:
+                    params["b"][g] = np.asarray(bv) * c_
+                for which in _b_hyper[g]:
+                    if _b_hyper[g][which] is not None:
+                        params["b.mean"][g][which] *= c_
+                    if _b_vhyper[g][which] is not None:
+                        params["b.variance"][g][which] *= c_ * c_
+            for kind, gs in coef_gs.items():
+                for g in gs:
+                    params[kind][g] = np.asarray(params[kind][g], dtype=np.float64) * c_
+                    if _coef_prior(kind, g, _coef_groups[kind][g][0])[1] is not None:
+                        params[f"{kind}.variance"][g] = float(params[f"{kind}.variance"][g]) * c_ * c_
+            for g in a_gs:
+                params["a"][g] = np.asarray(params["a"][g], dtype=np.float64) / c_
+
+        if _shift_dims or _scale_sets:
             theta_matrix = np.column_stack([params["theta"][d_] for d_ in range(D)])
 
         # === Sigma2 update per latent dimension (preserves HalfNormal MH exactly) ===
@@ -5236,15 +5467,6 @@ def run_chain(
                     params["b"][b_node_to_g[r]], node_models[r],
                     params["a"][a_node_to_g[r]], params["c"][c_node_to_g[r]],
                     offset=_node_offset(r, params, cov_index, data)))
-
-        def _coef_prior(kind, g, rep):
-            """(tau2, hyperprior-or-None, prior mean) for a coefficient group."""
-            pr = priors.resolve(kind, rep)
-            v = getattr(pr, "variance", 1.0)
-            mu0 = float(getattr(pr, "mean", 0.0))
-            if isinstance(v, InvGammaPrior):
-                return float(params[f"{kind}.variance"][g]), v, mu0
-            return float(v), None, mu0
 
         if cov_index is not None:
             _mask_list = _masks()

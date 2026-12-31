@@ -6,6 +6,17 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (slow mixing of the common scale of traits and slopes)
+- Multiplying traits and locations by a constant and dividing the slopes by it
+  changes no likelihood, and nothing in the sampler moved that constant, so all
+  slopes drifted together. Each iteration now draws it from the priors (full
+  conditionals §5.6), at every dimension, probit or logit, whose nodes all have
+  slopes. It takes no measurable time. The gain is largest when the variance of a
+  trait is estimated as well: in a 2PL fit with 1,000 persons and 20 items, the
+  slowest slope went from 28 to 2,359 effective draws out of 4,000.
+- The same seed gives different draws than before, also for logit nodes with
+  slopes.
+
 ### Fixed (slow mixing of traits at probit nodes)
 - The trait of a person whose answers were easy to predict barely moved: all items
   right, or no rapid guess at a disengagement node, which can be most persons. With

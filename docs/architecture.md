@@ -343,7 +343,7 @@ freeze iteration.
 
 ## 3.9 Moves that improve mixing
 
-Five moves leave the target invariant and only speed up mixing
+Six moves leave the target invariant and only speed up mixing
 (`full_conditionals.md` §5):
 
 -   **Trait step** at probit nodes (`_mh_traits_collapsed`), first in the
@@ -364,6 +364,11 @@ Five moves leave the target invariant and only speed up mixing
 -   **Location move**: θ on a dimension, the b of its b-groups and the GRM
     latent responses shifted by one constant drawn from its exact Gaussian
     conditional (Liu & Sabatti, 2000).
+-   **Scale move**: θ, the locations and the coefficients of a dimension times
+    c, its slopes over c. No likelihood changes, so log c is drawn from the
+    priors alone, by one slice-sampling update (`_ScaleTerms`,
+    `_slice_from_zero`). For dimensions, probit or logit, whose nodes all have
+    slopes (`_scale_move_sets`).
 -   **Interweaving (ASIS)** for κ with b and β with θ: an exact draw in the
     centred parameterization interleaved with the non-centred one (Yu &
     Meng, 2011). It removes the slow crawl of κ along the ridge b − Qκ = const.
@@ -667,7 +672,7 @@ irtree/                              # repository root
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
 │   ├── conftest.py
-│   └── test_*.py                    # 54 files, one per module or capability
+│   └── test_*.py                    # 55 files, one per module or capability
 ├── notebooks/
 │   └── tests/                       # the inspectable test notebooks (00–50)
 └── replication/                     # the runs behind Sections 6 and 7 of the paper
@@ -1202,7 +1207,7 @@ The stages, in order:
     GRM members' Z redrawn.
 4.  **θ**: Gibbs (§9.5), or person-wise MH on dimensions with a
     logit/GPCM/custom node.
-5.  **Location move** (§3.9).
+5.  **Location move**, then **scale move** (§3.9).
 6.  **σ²** (`gibbs_sigma2`, `_mh_sigma2_halfnormal`, or fixed; `_mh_dr_variance` on correlated dimensions); θ
     correlation per block (Inverse-Wishart Gibbs, or LKJ via
     `_mh_rho_fisher_z` / `_mh_correlation_vine`); b-group variances.

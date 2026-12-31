@@ -28,6 +28,8 @@ Derivations of the full conditional distributions used by the Gibbs and MH updat
 >   with Z (and U) integrated out.
 > - **Trait step** (§5.5): each iteration first moves the traits of probit nodes
 >   with Z (and U) integrated out.
+> - **Scale move** (§5.6): the common scale of traits and slopes is drawn on
+>   dimensions whose nodes all have slopes.
 
 **Notation used throughout:**
 
@@ -956,7 +958,7 @@ whose hyperprior is a `HalfNormalPrior` (§4).
 
 ## 5. Moves that improve mixing
 
-Each update in §2–§3 is a valid step on its own. Five extra moves exist because some directions of the posterior are crossed very slowly by one-block-at-a-time updates. Each leaves the target invariant, so adding it never changes what the chain converges to, only how fast.
+Each update in §2–§3 is a valid step on its own. Six extra moves exist because some directions of the posterior are crossed very slowly by one-block-at-a-time updates. Each leaves the target invariant, so adding it never changes what the chain converges to, only how fast.
 
 ### 5.1 Cowles step for ordered thresholds
 
@@ -1071,6 +1073,30 @@ At a 3PL node the slope is $w\lambda$ and the curvature $wK - w(1-w)\lambda^2$, 
 
 It does not apply to dimensions with a node that has no latent response (logit, GPCM, custom, and the probit GRM nodes on the Metropolis-Hastings path): their traits are already updated against the response likelihood (§3.4). Implemented in `mcmc_sampler._mh_traits_collapsed()`; the blocks come from `_trait_step_blocks()`.
 
+### 5.6 Scale move along the trait/slope ridge
+
+**The problem.** Multiply the traits, locations and coefficients of a dimension by $c > 0$ and divide its slopes by $c$. Every linear predictor $\frac{a}{c}\,(c\theta - cb + c\,\text{offset})$, every GRM cut point $\frac{a}{c}\,c\tau$, $Z$ and every likelihood term stay the same. Only the priors see $c$. Alternating $\theta$, $b$ and $a$ crosses this direction in small steps, because each of them is held in place by the others, so all slopes drift together with the spread of the traits. When the trait variance is estimated as well, only the slope prior sets the scale and the drift is extreme. This is the counterpart, for the scale, of the ridge of §5.2.
+
+**The move** (Liu and Sabatti, 2000, for the group of scalings). Draw $u = \log c$ from
+
+$$f(u) = \log p(\text{moved state}) + \log|J(u)|,$$
+
+the log prior density at the moved values plus the log Jacobian of the move, taken with respect to $du = dc/c$, the invariant measure of the group. $J$ contributes $+u$ for each trait, location, location mean, coefficient and standard deviation that is multiplied by $c$, $+2u$ for each variance multiplied by $c^2$, and $-u$ for each slope. The hyperparameters that describe moved values move with them when they are estimated: a location mean by $c$, and a trait, location or coefficient variance by $c^2$. Otherwise they would hold the values back. What each block adds to $f$, up to a constant:
+
+| Block | Term in $f(u)$ |
+|----|----|
+| $\theta$, variances fixed (or $\Sigma$ under an Inverse-Wishart prior) | $-\tfrac12 c^2 \sum_p \theta_p^\top \Lambda_{SS}\theta_p - c \sum_p \theta_p^\top \Lambda_{S,-S}\,\theta_{p,-S} + P\lvert S\rvert u$ |
+| $\theta_d$ and $\sigma_d$ both moved | nothing from $\theta_d$; $-2\alpha u - \beta/(c^2\sigma_d^2)$ (Inverse-Gamma) or $u - c^2\sigma_d^2/(2s^2)$ (HalfNormal) |
+| $n$ locations or coefficients, mean $\mu$ and variance $v$ fixed | $-\tfrac{1}{2v}\sum(cx - \mu)^2 + nu$ |
+| the same, $v$ moved | $-\tfrac{1}{2v}\sum(x - \mu/c)^2$, and $-2\alpha u - \beta/(c^2 v)$ from its Inverse-Gamma prior |
+| the same, $\mu$ moved | $-\tfrac{c^2}{2v}\sum(x-\mu)^2 + nu$ (nothing if $v$ moves too), and $-\tfrac{1}{2v_0}(c\mu - m_0)^2 + u$ from its hyperprior |
+| $n$ slopes, (truncated) Normal$(m, v)$ | $-\tfrac{1}{2v}\sum(a/c - m)^2 - nu$, with $u$ limited so that no slope leaves its bounds |
+| $n$ slopes, LogNormal$(m, v)$ | $-\tfrac{1}{2v}\sum(\log a - u - m)^2$ |
+
+$S$ is the set of moved dimensions whose variance stays, $\Lambda = \Sigma^{-1}$, and a common slope counts once. So $f$ is a combination of $u, u^2, e^{\pm u}, e^{\pm 2u}$ whose six coefficients are computed once per iteration, and evaluating it costs nothing next to a likelihood. $u$ is drawn by one slice-sampling update from $u = 0$ (Neal, 2003) with a constant initial width, which leaves $f$ invariant and treats every point of the orbit alike, as the move requires.
+
+**Where it applies.** To every dimension, probit or logit, whose nodes all have slopes. Dimensions linked by a shared slope, location or coefficient move together with one $c$. A set is skipped when one of its nodes has no slope (Rasch, PCM, the GRM without discriminations), is a `CustomNode`, or has slopes or locations in a correlation group across nodes. Implemented in `run_chain` after the location move, with `_ScaleTerms`, `_slice_from_zero()` and `_scale_move_sets()`.
+
 ## 6. Summary table
 
 Defaults are marked (default). "Gibbs" means an exact draw from the full conditional; "MH" a Metropolis-Hastings step tuned during warm-up.
@@ -1106,6 +1132,7 @@ Defaults are marked (default). "Gibbs" means an exact draw from the full conditi
 | $(a_i, b_{ir}, c_i)$ of a binary probit node, own parameters | their priors | none ($Z$, $U$ integrated out) | MH move per item, then $U$, $Z$ redrawn | 5.4 |
 | $\theta_p$ of a block of probit dimensions | $\mathcal{N}(0, \Sigma)$ | none ($Z$, $U$ integrated out) | MH move per person, then $U$, $Z$ redrawn | 5.5 |
 | common θ/b location | (priors of θ and b) | Normal | Gibbs move | 5.2 |
+| common scale of θ, $b$, coefficients and $1/a$ | (their priors) | none, six known coefficients | slice move | 5.6 |
 | κ given $b - Q\kappa$; β given $\theta + X\beta$ | (coefficient prior) | Multivariate Normal | Gibbs move (ASIS) | 5.3 |
 
 **Note on the table.** Every "weighted" and covariate row carries the discrimination weight at 2PL/3PL nodes: precisions gain $a_{ir}^2$ and linear statistics gain $a_{ir}$ (design rows become $a_{ir}\times$covariate). The formulas in §2 are written for one node; shared parameters pool over member nodes by adding precisions and linear statistics, with the prior counted once.
@@ -1126,6 +1153,7 @@ Defaults are marked (default). "Gibbs" means an exact draw from the full conditi
 - Liu, J. S., & Sabatti, C. (2000). Generalised Gibbs sampler and multigrid Monte Carlo for Bayesian computation. *Biometrika*, 87(2), 353–369.
 - Liu, J. S., Wong, W. H., & Kong, A. (1994). Covariance structure of the Gibbs sampler with applications to the comparisons of estimators and augmentation schemes. *Biometrika*, 81(1), 27–40.
 - Muraki, E. (1992). A generalized partial credit model: Application of an EM algorithm. *Applied Psychological Measurement*, 16(2), 159–176.
+- Neal, R. M. (2003). Slice sampling. *The Annals of Statistics*, 31(3), 705–767.
 - Patz, R. J., & Junker, B. W. (1999). A straightforward approach to MCMC methods for item response models. *Journal of Educational and Behavioral Statistics*, 24(2), 146–178.
 - Roberts, G. O., Gelman, A., & Gilks, W. R. (1997). Weak convergence and optimal scaling of random walk Metropolis algorithms. *The Annals of Applied Probability*, 7(1), 110–120.
 - Sahu, S. K. (2002). Bayesian estimation and model choice in item response models. *Journal of Statistical Computation and Simulation*, 72(3), 217–232.
