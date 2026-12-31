@@ -147,14 +147,15 @@ every conjugate parameter has a standard full conditional:
 | GRM thresholds | Prior truncated to the allowed interval (after a Cowles step) | Exact Gibbs (+ MH move) |
 | β, κ, γ (covariate effects) | Multivariate Normal | Exact Gibbs |
 | Missing covariate features | Multivariate Normal | Exact Gibbs |
-| Correlations (LKJ) | No closed form | MH (Fisher-z / vine) |
+| Correlations (LKJ) | No closed form | Slice sampling (nothing to tune) |
 
 > **Net effect.** A tree of probit Rasch, 2PL, 3PL and GRM nodes with the
 > default priors is Gibbs apart from the GRM Cowles step, the trait step and
-> the item step (§3.9, which have nothing to tune) and any estimated
-> correlation. MH is needed for validity only where no closed form exists:
-> logit, GPCM and custom nodes; LogNormal slopes; HalfNormal variance priors;
-> LKJ correlations; estimated slope variances.
+> the item step (§3.9), the slice draw of an estimated correlation (these
+> three have nothing to tune) and the variances of correlated traits. MH is
+> needed for validity only where no closed form exists: logit, GPCM and custom
+> nodes; LogNormal slopes; HalfNormal variance priors; estimated variances of
+> correlated parameters; estimated slope variances.
 
 ## 2.3 Why probit is the default, and how logit fits in
 
@@ -174,7 +175,7 @@ MH against the node likelihood.
 | a update | Exact Gibbs (truncated Normal) or MH (LogNormal) | MH on log a |
 | c update | Exact Gibbs (Béguin-Glas) | MH on logit c |
 | σ² update | Exact Gibbs (InvGamma) | Exact Gibbs (InvGamma) — θ is still Normal |
-| Warm-up | Burn-in only for pure-Gibbs chains | Step sizes tuned, then frozen |
+| Warm-up | Burn-in only, unless some block needs tuning (§3.8) | Step sizes tuned, then frozen |
 | Rescaling to logit | `fit.to_logit()` (logistic-equivalent, D = 1.702) | already logit |
 
 The match between the links is weakest in the tails. For nodes with rare
@@ -332,9 +333,11 @@ frozen once its acceptance rate, measured over non-overlapping windows of
 W = 100 iterations, has stayed within k = 2 standard errors of its target for
 M = 3 consecutive windows. Draws are kept once every block has frozen. A
 block that never settles is force-frozen at a cap of half the run, with at
-least `min_keep` (default 1000) kept draws per chain. A pure-Gibbs chain has
-no block to freeze and burns in for `n_warmup` iterations (at least 2·M·W in
-evidence mode). A run needs `n_iter ≥ 1600` in this mode;
+least `min_keep` (default 1000) kept draws per chain. A chain without a step
+size to tune has no block to freeze and burns in for `n_warmup` iterations (at
+least 2·M·W in evidence mode). Trees of 2PL and 3PL probit nodes under the
+default priors are such chains; estimated variances of correlated parameters
+need tuning. A run needs `n_iter ≥ 1600` in this mode;
 `warmup_mode="fixed", n_warmup=...` gives a fixed warm-up.
 
 `IRTreeFit.n_warmup` and `MCMCResult.effective_warmup` report the warm-up
@@ -489,7 +492,7 @@ their units differ by a factor of about 1.7 (#33). Custom nodes are not checked.
 |----|----|----|
 | **Independent** | `FixedCorrelation(rho=0.0)` | σ²_d separately; θ diagonal fast path |
 | **Fixed correlation** | `FixedCorrelation(rho=scalar or matrix)` | Free variances estimated; correlation frozen |
-| **Estimated (DRD)** (default, `LKJPrior(eta=1)`) | `LKJPrior(eta)`; a bounded Normal on ρ for two dimensions only | MH on the correlation |
+| **Estimated (DRD)** (default, `LKJPrior(eta=1)`) | `LKJPrior(eta)`; a bounded Normal or Beta on ρ for two dimensions only | Slice sampling on the correlation |
 | **Estimated (full Σ)** | `InverseWishartPrior(scale, df)` | Exact Gibbs for Σ |
 
 All are set with `priors.set("theta.correlation", ...)`.
@@ -504,7 +507,8 @@ block, no repeats, disjoint blocks.
 
 **DRD (default when estimated).** Σ = D R D with D the SDs and R the
 correlation matrix keeps prior beliefs about variances and correlations
-independent: InvGamma Gibbs for the variances, MH for R.
+independent. Given R, each variance is updated by MH (its inverse-gamma draw is
+exact only without correlation); R is drawn by slice sampling.
 
 **Inverse-Wishart (opt-in).** One conjugate draw of each block's full Σ,
 `InvWishart(Ψ₀ + S, ν₀ + N)`; the block's σ²_d are read from its diagonal.
@@ -513,8 +517,8 @@ The prior entangles variances and correlations.
 
 |                        | DRD (LKJ / fixed)        | Inverse-Wishart        |
 |------------------------|--------------------------|------------------------|
-| Correlation update     | MH (Fisher-z or vine)    | Exact Gibbs            |
-| Variance update        | Separate InvGamma Gibbs  | Subsumed into Σ        |
+| Correlation update     | Slice sampling           | Exact Gibbs            |
+| Variance update        | MH, one at a time        | Subsumed into Σ        |
 | Prior independence     | Variances ⊥ correlations | Entangled              |
 | Default                | ✓                        | Opt-in                 |
 
@@ -542,20 +546,21 @@ definite. Violations raise `ValueError` naming the failed check.
 -   **More than two:** `LKJPrior` or `InverseWishartPrior`; a bounded scalar
     prior raises `NotImplementedError`.
 
-## 5.6 MH for ρ with two dimensions (Fisher-z)
+## 5.6 Drawing ρ with two dimensions
 
-Random walk on z = arctanh(ρ); the Jacobian 1 − ρ² enters the acceptance
-ratio (evaluated at both points, it does not cancel; without it ρ is biased
-toward ±1). The chain stores ρ. `_mh_rho_fisher_z`.
+One slice-sampling update (Neal, 2003) on z = arctanh(ρ), with the Jacobian
+1 − ρ² in the density (without it ρ would be biased toward ±1). The rows (θ, or
+b, or centred a) enter through two sums only, so the density costs nothing to
+evaluate and the new ρ hardly depends on the old one. Nothing is tuned and no
+acceptance rate is reported. The chain stores ρ. `_slice_correlation`.
 
-## 5.7 MH for a correlation matrix with more than two dimensions (vine)
+## 5.7 Drawing a correlation matrix with more than two dimensions (vine)
 
 R is parameterized by its G(G−1)/2 partial correlations (Lewandowski,
 Kurowicka & Joe, 2009), under which the LKJ density factorizes; each partial
-correlation is updated in turn by a Fisher-z random walk. The chain stores
-the marginal pairwise correlations (`rho_1_2`, `rho_1_3`, …).
-`_mh_correlation_vine`. A joint proposal over all partial correlations is a
-possible future optimization; one-at-a-time is correct for all G.
+correlation in turn gets the slice update of §5.6. The chain stores the
+marginal pairwise correlations (`rho_1_2`, `rho_1_3`, …).
+`_slice_correlation_matrix`.
 
 ## 5.8 Cross-node item-parameter correlation
 
@@ -596,7 +601,7 @@ cannot be set per node.
     Half-Normal(0, 0.5) prior on the SD when the slopes use the package
     default prior (fixed at 0.5 they would push ρ toward ±1). The ρ update
     uses slopes centred at the prior mean.
--   **Σ_b, Σ_a:** one Inverse-Wishart draw, or the Fisher-z/vine MH.
+-   **Σ_b, Σ_a:** one Inverse-Wishart draw, or the slice update (§5.6, §5.7).
 
 > **Stated approximation.** The truncated MVN prior on the slopes has a
 > normalizing constant Pr(a > 0) that depends on Σ_a. The a-correlation,
@@ -672,7 +677,7 @@ irtree/                              # repository root
 ├── tests/                           # pytest: fast / slow markers (TESTING.md)
 │   ├── _harness.py                  # analytic posteriors, simulators, assertions
 │   ├── conftest.py
-│   └── test_*.py                    # 55 files, one per module or capability
+│   └── test_*.py                    # 56 files, one per module or capability
 ├── notebooks/
 │   └── tests/                       # the inspectable test notebooks (00–50)
 └── replication/                     # the runs behind Sections 6 and 7 of the paper
@@ -955,8 +960,8 @@ estimated:
 
 Dimensions with a logit/GPCM/custom node are drawn person by person by
 `_mh_diag_units`, with the conditional prior from Σ⁻¹ and every node on the
-dimension in the target. The correlation updates (`_mh_rho_fisher_z`,
-`_mh_correlation_vine`) are private helpers in `mcmc_sampler.py`.
+dimension in the target. The correlation updates (`_slice_correlation`,
+`_slice_correlation_matrix`) are private helpers in `mcmc_sampler.py`.
 
 ## 9.6 likelihood.py — Node-Level Cached Log-Likelihood
 
@@ -1054,8 +1059,8 @@ InverseWishartPrior(scale=None, df=None); InverseWishartPrior.vague(G)
 | GRM thresholds (`b.poly`) | Normal(μ_g, τ²_g), both estimated as for b; a mixed node has a separate mean and variance for its binary items and for its thresholds | Gibbs + Cowles step |
 | β, κ, γ | Normal(0, τ²_g), τ²_g ~ InvGamma(1, 1) per group | Gibbs (MH with a logit member) |
 | X/Q/W missing | Normal(0, 1) per feature | Gibbs (MH where a logit node uses it) |
-| θ correlation | `LKJPrior(eta=1)` over all D dimensions (D ≥ 2) | MH (Fisher-z, vine for D > 2) |
-| b, a correlations | `FixedCorrelation(rho=0.0)` (independent); a declared `b_corr` / `a_corr` block without a correlation prior gets `LKJPrior(eta=1)` | — / MH |
+| θ correlation | `LKJPrior(eta=1)` over all D dimensions (D ≥ 2) | Slice sampling |
+| b, a correlations | `FixedCorrelation(rho=0.0)` (independent); a declared `b_corr` / `a_corr` block without a correlation prior gets `LKJPrior(eta=1)` | — / Slice sampling |
 
 ### Validation at `set()` time
 
@@ -1210,7 +1215,7 @@ The stages, in order:
 5.  **Location move**, then **scale move** (§3.9).
 6.  **σ²** (`gibbs_sigma2`, `_mh_sigma2_halfnormal`, or fixed; `_mh_dr_variance` on correlated dimensions); θ
     correlation per block (Inverse-Wishart Gibbs, or LKJ via
-    `_mh_rho_fisher_z` / `_mh_correlation_vine`); b-group variances.
+    `_slice_correlation` / `_slice_correlation_matrix`); b-group variances.
 7.  **b-correlation groups**, then Σ_b.
 8.  **a-correlation groups**, their variances, then Σ_a.
 9.  **Covariates**: β, κ, γ per group (`gibbs_coef_pooled`, or
@@ -1239,10 +1244,13 @@ items), discriminations, offsets and node types are handled in one place.
 | `_mh_coefficient` | Preconditioned random walk for a coefficient group with a logit member |
 | `_mh_missing_units` | Per-unit random walk for missing covariates used by logit nodes |
 | `_mh_sigma2_halfnormal` | σ under a HalfNormal prior (log scale) |
-| `_mh_rho_fisher_z`, `_mh_correlation_vine` | Correlations (θ blocks, b- and a-correlation groups) |
+
+The correlations (θ blocks, b- and a-correlation groups) and the scale move are
+drawn by slice sampling instead: `_slice_correlation`,
+`_slice_correlation_matrix` and `_ScaleTerms`, all through `_slice_from_zero`.
 
 Each target that moves on a transformed scale carries its Jacobian (log a,
-logit c, log σ, Fisher-z), and every helper's docstring states it.
+logit c, log σ, arctanh ρ), and every helper's docstring states it.
 
 ### The params dictionary
 
@@ -1313,9 +1321,8 @@ and the ergodic theorem applies. Functions: `make_adapt_state`,
 `EVIDENCE_BAND_K = 2`, `EVIDENCE_NEED_M = 3`,
 `EVIDENCE_WARMUP_FRACTION = 0.5`, `EVIDENCE_MIN_KEEP = 1000`.
 
-A chain of binary probit nodes with conjugate priors and no estimated
-correlation has no MH block, so this module is not called; that chain only
-burns in (GRM nodes add a Cowles MH step).
+A chain without a step size to tune (§3.8) does not call this module; it only
+burns in.
 
 ------------------------------------------------------------------------
 
@@ -1638,7 +1645,7 @@ fit = irtree.irtree_fit(
     node_models,
     priors=None,                # build_default_priors(spec, node_models) if None
     n_iter=2000,
-    n_warmup=0,                 # pure-Gibbs burn-in / fixed-mode warm-up
+    n_warmup=0,                 # burn-in without tuning / fixed-mode warm-up
     warmup_mode="evidence",     # or "fixed"
     min_keep=None,              # evidence mode: guaranteed kept draws per chain
     n_chains=4,
@@ -1680,7 +1687,7 @@ fit = irtree.irtree_fit(
 | Sharing / correlation choices | → | `Constraints` | `constraints` |
 | PreparedData + params | → | Z, U per augmented node | `gibbs_samplers` (`sample_Z`, `sample_Z_grm`, `sample_U_3pl`) |
 | Latent views | → | θ, b, a, c, thresholds, β/κ/γ, missing covariates (exact draws) | `gibbs_samplers` |
-| Node likelihoods | → | logit/GPCM/custom parameters, LogNormal slopes, correlations, Cowles step (MH) | `mcmc_sampler` `_mh_*` |
+| Node likelihoods | → | logit/GPCM/custom parameters, LogNormal slopes, Cowles step (MH) | `mcmc_sampler` `_mh_*` |
 | All of the above | → | `MCMCResult` per chain | `mcmc_sampler.run_chain` |
 | Chains | → | `DiagnosticReport` | `diagnostics` |
 | Chains | → | Summaries, intervals, logit rescaling | `posterior` |
@@ -1775,6 +1782,7 @@ The testing framework is specified in `docs/TESTING.md`. In short:
 -   Masters, G. N. (1982). A Rasch model for partial credit scoring. *Psychometrika*, 47, 149–174.
 -   Mehou, J. M., Leventhal, B. C., Hunsberger, J., & Bao, Y. (2026). An IRTree approach to investigating examinee-level predictors of disengagement on the PISA. *International Journal of Testing*, 26(2), 81–103.
 -   Muraki, E. (1992). A generalized partial credit model: Application of an EM algorithm. *Applied Psychological Measurement*, 16, 159–176.
+-   Neal, R. M. (2003). Slice sampling. *The Annals of Statistics*, 31(3), 705–767.
 -   Patz, R. J., & Junker, B. W. (1999). A straightforward approach to Markov chain Monte Carlo methods for item response models. *Journal of Educational and Behavioral Statistics*, 24, 146–178.
 -   Penfield, R. D. (2014). An NCME instructional module on polytomous item response theory models. *Educational Measurement: Issues and Practice*, 33(1), 36–48.
 -   Robbins, H., & Monro, S. (1951). A stochastic approximation method. *Annals of Mathematical Statistics*, 22(3), 400–407.

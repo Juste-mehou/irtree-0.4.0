@@ -1,6 +1,6 @@
-"""Pure-Gibbs chains burn in like MH chains warm up.
+"""Chains with nothing to tune burn in like the others warm up.
 
-With no MH block there is no freeze test, so in evidence mode (the default)
+Without a tuned block there is no freeze test, so in evidence mode (the default)
 the burn-in is n_warmup clamped to [2*M*W, n_iter - min_keep*thin_by], or
 2*M*W when n_warmup = 0.  Keeping draws from iteration 0 would put the
 transient from the starting values into the posterior sample.
@@ -22,7 +22,7 @@ def _setup():
     d = expand_data(Y, spec, categories_start=1)
     nodes = [irtree.ProbitRaschNode(), irtree.ProbitRaschNode()]
     pr = irtree.build_default_priors(spec, nodes)
-    # Independent traits: the default LKJ correlation is an MH block.
+    # Independent traits: the variances of correlated ones are tuned.
     pr.set("theta.correlation", irtree.FixedCorrelation(rho=0.0))
     return d, spec, nodes, pr
 
@@ -49,7 +49,7 @@ def test_user_burnin_is_used_and_clamped():
     assert res.chain.shape[0] == 1000
 
 
-def test_short_pure_gibbs_run_raises_in_evidence_mode():
+def test_short_run_without_tuning_raises_in_evidence_mode():
     with pytest.raises(ValueError, match="needs n_iter"):
         _run(500)
 

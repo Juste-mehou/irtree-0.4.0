@@ -87,11 +87,11 @@ MISSING_PARAMS = {"X_missing", "Q_missing", "W_missing"}
 FAMILIES = {"theta": "traits theta (latent dimensions)", "b": "difficulties b (binary nodes)",
             "a": "slopes a (nodes with per-item slopes)"}
 CORR_PRIORS = {
-    "lkj": "LKJPrior(eta): estimated, any block size (MH)",
+    "lkj": "LKJPrior(eta): estimated, any block size",
     "fixed": "FixedCorrelation(rho): fixed at a value",
     "invwishart": "InverseWishartPrior (vague): estimated jointly with the variances (Gibbs)",
-    "normal2": "NormalPrior on (-1, 1): two-member blocks only (MH)",
-    "beta2": "BetaPrior on (-1, 1): two-member blocks only (MH)",
+    "normal2": "NormalPrior on (-1, 1): two-member blocks only",
+    "beta2": "BetaPrior on (-1, 1): two-member blocks only",
 }
 
 OUTPUTS = {
@@ -613,8 +613,8 @@ QUESTIONS: list[Question] = [
                       Option("fixed", "fixed: adapt for exactly n_warmup iterations (short diagnostic runs)")],
              default="evidence", asked=lambda c, i: c.v("Q5.1") is not None, maps_to="warmup="),
     Question("Q5.2a", 5, "n_warmup", "int", lo=0,
-             description="Evidence mode: optional cap on the MH warm-up (0 = automatic), or the burn-in of a "
-                         "pure-Gibbs model (0 = 600). Fixed mode: the warm-up length (> 0).",
+             description="Evidence mode: optional cap on the warm-up (0 = automatic), or the burn-in of a "
+                         "model with nothing to tune (0 = 600). Fixed mode: the warm-up length (> 0).",
              default=lambda c, i: REQUIRED if c.v("Q5.2") == "fixed" else 0,
              asked=lambda c, i: c.v("Q5.2") is not None,
              check=lambda v, c, i: _require(c.v("Q5.2") != "fixed" or v > 0,

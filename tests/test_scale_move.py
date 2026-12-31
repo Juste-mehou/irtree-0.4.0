@@ -374,7 +374,8 @@ def test_shared_slopes_of_two_traits_move_together():
     real = ms._slice_from_zero
 
     def spy(terms, width, rng):
-        seen.append(width)
+        if isinstance(terms, ms._ScaleTerms):                 # not the draw of a correlation
+            seen.append(width)
         return real(terms, width, rng)
 
     ms._slice_from_zero = spy

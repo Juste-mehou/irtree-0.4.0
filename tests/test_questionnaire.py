@@ -18,6 +18,7 @@ from irtree.questionnaire import AnswerError, Form, parse_text, wizard
 from irtree.questionnaire.compile import run
 from tests._questionnaire_paths import (
     check_example,
+    check_tuning,
     make_tables,
     mixed_link_refusal,
     random_path,
@@ -339,6 +340,43 @@ def test_examples_are_tailored_to_the_data():
     assert form.instance("Q5.5").example.text == "2"                  # 600 + 1000 x 2 <= 2600
 
 
+@pytest.mark.parametrize("model, text", [("2pl", "0"), ("rasch", "1300")])
+def test_warmup_example_knows_whether_anything_is_tuned(model, text):
+    """Correlated traits: the variances are tuned (Rasch) or fixed at 1 (2PL)."""
+    form = Form(tables=_tables(irtree.disengagement_tree(), start=0))
+    _answer(form, {"Q0.1": "builtin", "Q0.2": "linear_2node_binary", "Q1.0": False,
+                   "Q1.2.table": "responses", "Q1.2.categories_start": 0, "Q2.1[1]": model,
+                   "Q2.1[2]": model, "Q4.0": False, "Q3.0": True, "Q5.1": 2600, "Q5.2": "evidence"})
+    assert form.instance("Q5.2a").example.text == text
+
+
+@pytest.mark.parametrize("tuned, answers", [
+    (False, {"Q3.3": False}),
+    (False, {}),                                              # correlated traits, variances 1
+    (True, {"Q3.1": ["theta"], "Q3.2.scope[theta]": "node2"}),
+    (False, {"Q3.1": ["theta"], "Q3.2.variance[theta]": "fixed", "Q3.2.value[theta]": 2.0}),
+    (True, {"Q3.3a": ["b"]}),
+    (False, {"Q3.3a": ["b"], "Q3.3c.prior[b]": "fixed", "Q3.3c.rho[b]": 0.0}),
+    (False, {"Q3.3a": ["b"], "Q3.3c.prior[b]": "invwishart"}),
+    (True, {"Q3.3a": ["b"], "Q3.1": ["b"], "Q3.2.scope[b]": "node1", "Q3.2.variance[b]": "fixed"}),
+    (False, {"Q3.3a": ["b"], "Q3.1": ["b"], "Q3.2.variance[b]": "fixed"}),
+    (True, {"Q3.3a": ["a"]}),                                 # default slopes: variances estimated
+    (True, {"Q3.3a": ["a"], "Q3.3c.prior[a]": "fixed", "Q3.3c.rho[a]": 0.0}),
+    (False, {"Q3.3a": ["a"], "Q3.3c.prior[a]": "invwishart"}),
+    (False, {"Q3.3a": ["a"], "Q3.1": ["a"]}),                 # a prior with a fixed variance
+])
+def test_form_and_sampler_agree_on_what_is_tuned(tuned, answers):
+    """Two probit 2PL nodes: only the variances of correlated parameters can need tuning."""
+    correlated = {"Q3.3": True, "Q3.3b[b]": [[1, 2]], "Q3.3b[a]": [[1, 2]]} if "Q3.3" not in answers else {}
+    form = fill(Form(tables=_tables()), {
+        "Q0.1": "builtin", "Q0.2": "linear_2node_binary", "Q1.0": False, "Q1.2.table": "responses",
+        "Q1.2.categories_start": 1, "Q2.1[1]": "2pl", "Q2.1[2]": "2pl", "Q3.0": False, **correlated,
+        **answers, **FAST})
+    kind, fit = run_path(form)
+    assert kind == "fitted"
+    assert check_tuning(form, fit) is tuned
+
+
 def test_examples_for_a_custom_tree():
     form = Form()
     _answer(form, {"Q0.1": "custom", "Q0.3a": 5})
@@ -380,5 +418,8 @@ def test_text_wizard_quick_reference():
 # ---------------------------------------------------------------------------
 @pytest.mark.parametrize("seed", range(12))
 def test_random_paths_fit_or_are_refused(seed):
-    kind, info = run_path(random_path(seed))
+    form = random_path(seed)
+    kind, info = run_path(form)
     assert kind == "fitted" or mixed_link_refusal(kind, info), [p.message for p in info]
+    if kind == "fitted":
+        check_tuning(form, info)

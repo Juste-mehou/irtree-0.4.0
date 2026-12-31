@@ -114,7 +114,7 @@ found) is marked as an illustration. Lists accept the `value*count` shorthand:
 | Q3.3b–c | Shifted Beta and bounded Normal kept for two-member blocks; a-correlation also covers logit nodes with slopes | Both are implemented; logit and GPCM nodes have slopes |
 | Q4.2–Q4.3 | Slope sharing excludes GRM and one-slope nodes; guessing sharing is probit 3PL only | Constraint validation (GRM part superseded: see below) |
 | Q5.1 | Minimum 1600 iterations in evidence mode for every model | Burn-in floor 600 + 1000 kept draws, Gibbs or not |
-| Q5.2a | Meaning of `n_warmup` in each mode corrected | Cap for models with MH, burn-in for pure-Gibbs models |
+| Q5.2a | Meaning of `n_warmup` in each mode corrected | Cap for models with a step size to tune, burn-in for the others |
 | Q5.7 | "Cuts burn-in 2–5×" removed | Never measured |
 | Section 6 | **New**: compile, validate, confirm | The AI's confirmation step needs the summaries and the validation result |
 
@@ -566,10 +566,10 @@ else, so a form answer can never run a different model than it says.
   | Prior | Block size | Update |
   |---|---|---|
   | `FixedCorrelation(rho=scalar or G×G matrix)` | any | fixed |
-  | `LKJPrior(eta)` | any | MH (Fisher-z for G = 2, vine for G > 2) |
+  | `LKJPrior(eta)` | any | slice sampling (nothing to tune) |
   | `InverseWishartPrior(scale, df)` | any | exact Gibbs (variances read from Σ; the only way to keep exact variance draws in a correlation block) |
-  | `NormalPrior(mean, variance, lower=-1, upper=1)` | 2 only | MH (Fisher-z) |
-  | `BetaPrior(alpha, beta, lower=-1, upper=1)` | 2 only | MH (Fisher-z) |
+  | `NormalPrior(mean, variance, lower=-1, upper=1)` | 2 only | slice sampling |
+  | `BetaPrior(alpha, beta, lower=-1, upper=1)` | 2 only | slice sampling |
 
 - **Default:** `LKJPrior(eta=1)` for every selected family. (Selecting b or a
   means its correlation is estimated; a declared `b_corr` or `a_corr` block
@@ -664,8 +664,8 @@ All defaulted. Evidence-mode warm-up is the default, so warm-up need not be set.
 
 - **Type:** integer ≥ 0
 - **Options:**
-  - evidence mode, model with MH blocks: optional cap on the warm-up (0 = automatic)
-  - evidence mode, pure-Gibbs model: burn-in length, clamped to at least 600 (0 = 600)
+  - evidence mode, model with step sizes to tune: optional cap on the warm-up (0 = automatic)
+  - evidence mode, model without any: burn-in length, clamped to at least 600 (0 = 600)
   - fixed mode: number of adaptation/burn-in iterations (> 0)
 - **Default:** 0
 - **Asked when:** always (required > 0 when Q5.2 = fixed)

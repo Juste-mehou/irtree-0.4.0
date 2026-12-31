@@ -933,7 +933,7 @@ class DiagnosticReport:
         'PASS', 'WARN', 'FAIL', or 'FIXED' (a value the model holds constant,
         such as a trait variance fixed at 1) per parameter.
     accept_rates : dict[str, float]
-        MH acceptance rates from the sampler (empty for pure Gibbs).
+        MH acceptance rates from the sampler (empty when nothing is tuned).
     hw_passed : dict[str, bool]
         Whether each parameter passed H-W stationarity (after any discard).
     hw_n_discarded : dict[str, int or None]

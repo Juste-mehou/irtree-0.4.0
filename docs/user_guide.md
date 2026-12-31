@@ -433,7 +433,7 @@ warns, and the column should be removed.
 | their variances | a number or `InvGammaPrior`; `HalfNormalPrior` also for `"theta"` | exact for `InvGammaPrior`, unless the parameters are correlated |
 | discriminations | `NormalPrior` or `TruncNormalPrior` with `lower=0` or higher, and an optional `upper`; `LogNormalPrior` | exact at binary probit nodes for the first two, Metropolis-Hastings for the third |
 | lower asymptotes | `BetaPrior` | exact at probit nodes |
-| correlations | `LKJPrior(eta)` (with `lower` and `upper` for two members), `InverseWishartPrior(scale, df)`, `FixedCorrelation(rho)`; for two members, also a `NormalPrior` or `BetaPrior` on (−1, 1) | Metropolis-Hastings; exact for the inverse-Wishart (not for discriminations) |
+| correlations | `LKJPrior(eta)` (with `lower` and `upper` for two members), `InverseWishartPrior(scale, df)`, `FixedCorrelation(rho)`; for two members, also a `NormalPrior` or `BetaPrior` on (−1, 1) | slice sampling, with nothing to tune; exact for the inverse-Wishart (not for discriminations) |
 
 Anything else is refused, with the accepted alternatives, when the prior is set
 or when the fit starts. In particular, bounds are refused on the prior of an
@@ -471,9 +471,11 @@ fit = m.fit(chains=4, iters=4000, seed=2026)
 **Adaptive warm-up.** Each Metropolis-Hastings block tunes its proposal until its
 acceptance rate has stayed near its target for three windows of 100 iterations,
 or until the cap (at most half of the run). Draws are kept once every block has
-stopped tuning. When no block needs tuning (the first updates of traits and items
-at probit nodes have none), the first 600 iterations are discarded. A run needs
-about 1,600 iterations or more; for a shorter trial run, use a fixed warm-up:
+stopped tuning. When no block needs tuning, the first 600 iterations are discarded.
+This is the case for trees of 2PL and 3PL probit nodes under the default priors. (At
+Rasch nodes the trait variances are estimated, and those of correlated traits need
+tuning.) A run needs about 1,600 iterations or more; for a shorter trial run, use a
+fixed warm-up:
 
 ```python
 trial = m.fit(chains=1, iters=300, warmup=100)

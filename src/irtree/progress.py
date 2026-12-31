@@ -100,7 +100,7 @@ class ProgressReporter:
         keyword args (t, n_iter, n_warmup, elapsed, rate, eta, loglik,
         accept, phase, label); the built-in line is not used.  ``loglik``
         is the data log-likelihood at the current state (no prior terms);
-        ``accept`` is the mean MH acceptance so far (None for pure Gibbs).
+        ``accept`` is the mean MH acceptance so far (None without MH blocks).
     print_every : int or None
         Emit once every ``print_every`` iterations (plus the final iteration).
         ``None`` (default) caps the whole run at ~10 updates by using
@@ -205,7 +205,7 @@ def mean_acceptance(adapt_states) -> float | None:
     """Mean acceptance across all MH blocks so far (None if no MH blocks).
 
     Cheap: reads the running n_accepted / n_proposed already tracked in the
-    AdaptState objects. Returns None for a pure-Gibbs chain (no MH blocks), so
+    AdaptState objects. Returns None for a chain without such blocks, so
     the reporter simply omits the accept field.
     """
     rates = []

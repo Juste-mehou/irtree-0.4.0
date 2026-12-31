@@ -75,9 +75,10 @@ handled in one place.
    non-zero correlation; fixed values are used as given; read from Sigma
    under InvWishart), theta correlation within each
    Constraints(theta_corr=...) block (one block of all D dims by default;
-   InvWishart Gibbs per block, LKJ via _mh_rho_fisher_z for 2 dims or
-   _mh_correlation_vine for more), b.mean (Normal), b.variance (InvGamma; _mh_dr_variance
-   inside a b-correlation group under LKJ or a fixed correlation).
+   InvWishart Gibbs per block; LKJ or a bounded prior by slice sampling,
+   _slice_correlation for 2 dims, _slice_correlation_matrix for more),
+   b.mean (Normal), b.variance (InvGamma; _mh_dr_variance inside a
+   b-correlation group under LKJ or a fixed correlation).
 7. b-correlation groups: probit groups jointly given the logit groups
    (gibbs_b_correlated_from_stats / gibbs_theta_given), logit groups by
    item-wise MH with the conditional prior; then Sigma_b and the estimated
@@ -92,8 +93,8 @@ handled in one place.
    _mh_missing_units for units a logit node uses).
 
 Warm-up: MH blocks adapt their step size (mcmc_adapt) and, in evidence mode,
-draws are kept once every block has frozen; pure-Gibbs chains burn in for
-n_warmup iterations (>= 2*M*W).
+draws are kept once every block has frozen; chains without a block to tune
+burn in for n_warmup iterations (>= 2*M*W).
 
 CHAIN LAYOUT
 ============
@@ -139,8 +140,6 @@ MH steps live here as module-level private functions (prefixed _mh_):
     _mh_logit_discrimination  — log-scale RW for logit/GPCM a, per item
     _mh_logit_guessing        — logit-scale RW for logit 3PL c
     _mh_sigma2_halfnormal     — log-scale RW for sigma^2 under a HalfNormal prior
-    _mh_rho_fisher_z          — Fisher-z RW for a scalar rho (theta, b, a)
-    _mh_correlation_vine      — vine partial-correlation RW, G > 2
     _mh_coefficient           — preconditioned RW for a covariate coefficient
                                 group with a logit member
     _mh_missing_units         — per-unit RW for missing covariates at logit nodes
@@ -148,18 +147,27 @@ MH steps live here as module-level private functions (prefixed _mh_):
                                 theta and b, binary b with logit members)
     _mh_ordered_thresholds    — Cowles step for ordered thresholds
                                 (scales from _threshold_proposal_scale)
+    _mh_traits_collapsed      — traits of probit nodes, Z and U integrated out
+    _mh_items_collapsed       — items of binary probit nodes, likewise
+
+Two updates use slice sampling instead (_slice_from_zero) and have nothing to
+tune: the scale move (_ScaleTerms), and the correlations of traits, locations
+and slopes (_slice_correlation, _slice_correlation_matrix).
 
 REFERENCES
 ==========
 Albert, J.H. & Chib, S. (1993). JASA, 88(422), 669–679.
 Béguin, A.A. & Glas, C.A.W. (2001). Psychometrika, 66(4), 541–561.
 Cowles, M.K. (1996). Statistics and Computing, 6(2), 101–111.
+Gamerman, D. (1997). Statistics and Computing, 7(1), 57–68.
 Gelman, A. (2006). Bayesian Analysis, 1(3), 515–534.
 Johnson, V.E. & Albert, J.H. (1999). Ordinal Data Modeling. Springer.
 Klein Entink, R.H., Fox, J.-P., & van der Linden, W.J. (2009). Psychometrika, 74(1), 21–48.
 Lewandowski, D., Kurowicka, D. & Joe, H. (2009). J. Multivariate Analysis.
 Liu, J.S. & Sabatti, C. (2000). Biometrika, 87(2), 353–369.
+Neal, R.M. (2003). Annals of Statistics, 31(3), 705–767.
 Roberts, G.O., Gelman, A. & Gilks, W.R. (1997). Ann. Appl. Prob. 7, 110–120.
+van Dyk, D.A. & Park, T. (2008). JASA, 103(482), 790–796.
 Yu, Y. & Meng, X.-L. (2011). JCGS, 20(3), 531–570.
 """
 
@@ -179,7 +187,6 @@ import warnings
 from dataclasses import dataclass, field
 
 import numpy as np
-from scipy import stats as _stats
 from scipy.special import expit, log_expit, log_ndtr
 from scipy.special import ndtr as _Phi
 from scipy.special import ndtri as _Phi_inv
@@ -237,12 +244,13 @@ class MCMCResult:
     accept_rates : dict[str, float]
         Empirical acceptance rate for each MH block, keyed by block name
         (e.g. ``'a_0'``, ``'theta_mh_0'``, ``'b_mh_0'``, ``'tau_mh_0'``,
-        ``'beta_mh_0'``, ``'rho_0'``; the index is the node, dimension or
-        group).  Empty for pure Gibbs chains.
+        ``'beta_mh_0'``; the index is the node, dimension or group).  Blocks
+        with a step size to tune, and the inverse-Wishart proposal for
+        correlated slopes (``'a.cov_mh_0'``); empty when there is none.
     n_warmup : int
         Warm-up length used by the sampler: the fixed length in fixed mode;
-        in evidence mode the cap for MH chains, or the burn-in for pure-Gibbs
-        chains.  See ``effective_warmup`` for where storage actually began.
+        in evidence mode the cap, or the burn-in of a chain with nothing to
+        tune.  See ``effective_warmup`` for where storage actually began.
     n_iter : int
         Total iterations run (warmup + sampling).
     final_params : dict
@@ -255,10 +263,10 @@ class MCMCResult:
         "fixed" or "evidence": the warm-up rule that produced the chain.
     effective_warmup : int
         Iteration at which storage began (fixed mode: n_warmup; evidence
-        mode: the first iteration after every MH block froze, or the burn-in
-        for a pure-Gibbs chain).
+        mode: the first iteration after every tuned block froze, or the
+        burn-in of a chain with nothing to tune).
     frozen_at : dict[str, int]
-        Freeze iteration of each MH block.  In evidence mode, a value equal
+        Freeze iteration of each tuned block.  In evidence mode, a value equal
         to the cap means the block never met the stability test.
     fixed_params : tuple[str, ...]
         Columns of ``chain`` that are not estimated: the trait variances that
@@ -1503,8 +1511,7 @@ def _build_adapt_states(
 ) -> dict:
     """Build an AdaptState for every MH block that will be used.
 
-    Returns immediately with an empty dict when n_warmup == 0 (pure Gibbs
-    chains need no adaptation).
+    Returns immediately with an empty dict when n_warmup == 0.
 
     Returns a dict keyed by block name:
         'a_{r}'              one per node r with discrimination whose a prior
@@ -1519,12 +1526,8 @@ def _build_adapt_states(
                              (logit 3PL): item-wise MH on logit c
         'log_sigma_{d}'      one per latent dim d whose first node has a
                              HalfNormal theta variance prior
-        'rho_{idx}'          one per correlated pair inside the theta_corr
-                             blocks when theta.correlation is LKJ or a bounded
-                             scalar prior; absent under InverseWishartPrior
-                             (Gibbs, no adaptation)
-        'b_rho_{cg}_{idx}'   for b-correlation groups with LKJPrior
-        'a_rho_{cg}_{idx}'   for a-correlation groups with LKJPrior
+
+    Correlations have no block: they are drawn by slice sampling.
 
     run_chain adds the blocks that need the dimension, group and covariate
     maps it builds:
@@ -1577,36 +1580,8 @@ def _build_adapt_states(
     # per-item MH blocks, registered in run_chain (theta_mh_{d}, b_mh_{g}),
     # where the dimension and b-group maps are known.
 
-    # Correlation MH — theta
-    corr_spec = priors.resolve("theta.correlation", None)
-    if not isinstance(corr_spec, FixedCorrelation) and not isinstance(corr_spec, InverseWishartPrior):
-        n_pairs = len(_theta_corr_blocks(constraints, D)[1])
-        for idx in range(n_pairs):
-            # each rho pair is proposed as a scalar (Fisher-z RW) -> dim 1
-            states[f"rho_{idx}"] = make_adapt_state(n_warmup, target=target_accept(1), evidence=evidence)
-
-    # b.correlation MH — LKJ or a bounded scalar prior (InvWishart is Gibbs,
-    # Fixed has none)
-    b_corr_spec = priors.type_level.get("b.correlation", FixedCorrelation(rho=0.0))
-    if not isinstance(b_corr_spec, (FixedCorrelation, InverseWishartPrior)) \
-            and constraints is not None:
-        b_corr_groups_adapt = constraints.b_corr_groups_for(R)
-        for cg_idx, cg in enumerate(b_corr_groups_adapt):
-            G_cg = len(cg)
-            n_pairs = G_cg * (G_cg - 1) // 2
-            for idx in range(n_pairs):
-                states[f"b_rho_{cg_idx}_{idx}"] = make_adapt_state(n_warmup, target=target_accept(1), evidence=evidence)
-
-    # a.correlation MH — LKJ or a bounded scalar prior
-    a_corr_spec = priors.type_level.get("a.correlation", FixedCorrelation(rho=0.0))
-    if not isinstance(a_corr_spec, (FixedCorrelation, InverseWishartPrior)) \
-            and constraints is not None:
-        a_corr_groups_adapt = constraints.a_corr_groups_for(R)
-        for cg_idx, cg in enumerate(a_corr_groups_adapt):
-            G_cg = len(cg)
-            n_pairs = G_cg * (G_cg - 1) // 2
-            for idx in range(n_pairs):
-                states[f"a_rho_{cg_idx}_{idx}"] = make_adapt_state(n_warmup, target=target_accept(1), evidence=evidence)
+    # Correlations (theta, b, a) are drawn by slice sampling
+    # (_slice_correlation, _slice_correlation_matrix): nothing to tune.
 
     # Discrimination / guessing on NON-augmentable (logit) nodes.  These are
     # estimated by MH directly against the node likelihood (there is no
@@ -2291,184 +2266,110 @@ def _mh_sigma2_halfnormal(
     return log_sigma, False
 
 
-def _mh_rho_fisher_z(
-    theta_matrix:  np.ndarray,
-    sigma2_list:   np.ndarray,
-    rho_current:   float,
-    log_prior_fn,
-    step_size:     float,
-    rng:           np.random.Generator,
-) -> tuple[float, bool]:
-    """Fisher-z MH for scalar correlation ρ ∈ (-1, 1).
+# The correlation updates work in z = arctanh(r) on [-10, 10], where |r| stays
+# below 1 - 4e-9 and a covariance matrix can still be inverted.
+_MAX_FISHER_Z = 10.0
 
-    General implementation: accepts any [N × 2] data matrix and two variance
-    values.  Called in two contexts:
-        • theta.correlation (D=2, LKJ/bounded prior):
-            data_matrix = theta_matrix [P × 2], variance_list = sigma2_list [2]
-        • b.correlation or a.correlation (G=2, LKJ prior):
-            data_matrix = b_matrix or a_matrix [I × 2], variance_list = tau2_list [2]
 
-    Fisher z-transform: z = arctanh(ρ), mapping (-1,1) → ℝ.
-    Symmetric RW on z; back-transform via tanh.
+def _log_one_minus_square(z):
+    """log(1 - r^2) for r = tanh(z), without loss of precision near r = +-1."""
+    return -2.0 * (abs(z) + math.log1p(math.exp(-2.0 * abs(z))) - math.log(2.0))
 
-    Log-likelihood: bivariate Normal on rows of data_matrix with covariance
-    Σ = D R D where D = diag(√σ₁, √σ₂), R = [[1,ρ],[ρ,1]].
 
-    Change of variables.  The proposal is symmetric in z = arctanh(ρ), but
-    the target and prior are densities in ρ, so the correct target in the
-    working coordinate z carries |dρ/dz| = 1 − ρ².  This factor is evaluated
-    at ρ* and at ρ and is NOT equal at the two points (that is the whole
-    point of the move), so it does NOT cancel: the acceptance ratio must
-    include +（log(1 − ρ*²) − log(1 − ρ²)).  Equivalently, viewing the map
-    as an asymmetric proposal on ρ, this same term is the Hastings ratio
-    q(ρ|ρ*)/q(ρ*|ρ).  Verified against a grid-integrated posterior: with the
-    term, the stationary mean matches the grid; without it, ρ is biased
-    toward ±1.
+def _fisher_z(r):
+    """arctanh(r), inside the range the correlation updates work in."""
+    z = math.atanh(min(max(float(r), -1.0 + 1e-15), 1.0 - 1e-15))
+    return min(max(z, -_MAX_FISHER_Z), _MAX_FISHER_Z)
+
+
+def _slice_correlation(rows, variances, rho, log_prior, rng):
+    """Draw the correlation of two variables by one slice-sampling update.
+
+    ``rows`` [n, 2] are independent draws from N(0, D R D), D^2 the given
+    ``variances`` (traits of n persons; centred locations or slopes of n
+    items).  They enter only through the cross-products of the standardized
+    columns, so one evaluation of
+
+        log p(rho | rows) = -n/2 log(1 - rho^2)
+                            - (q11 - 2 rho q12 + q22) / (2 (1 - rho^2))
+                            + log_prior(rho)
+
+    costs nothing, whatever n.  The update works in z = arctanh(rho), where
+    the density gains the Jacobian d rho / dz = 1 - rho^2.  A slice update has
+    nothing to tune and leaves almost no dependence on the current value (a
+    lag-1 correlation of about 0.02; 0.5 if the rows push rho against a bound
+    of its prior).  ``log_prior`` is -inf outside those bounds.
     """
-    def _log_lik(rho: float) -> float:
-        Sigma  = _gibbs.build_sigma(sigma2_list, np.array([[1.0, rho], [rho, 1.0]]))
-        try:
-            mvn   = _stats.multivariate_normal(mean=np.zeros(2), cov=Sigma)
-            return float(np.sum(mvn.logpdf(theta_matrix)))
-        except np.linalg.LinAlgError:
-            return -np.inf
+    y = np.asarray(rows, dtype=np.float64) / np.sqrt(np.asarray(variances, dtype=np.float64))
+    n = y.shape[0]
+    squares = float(np.sum(y * y))
+    cross = float(np.sum(y[:, 0] * y[:, 1]))
+    z0 = _fisher_z(rho)
 
-    z_current  = math.atanh(np.clip(rho_current, -0.9999, 0.9999))
-    z_proposed = z_current + step_size * rng.standard_normal()
-    rho_prop   = math.tanh(z_proposed)
+    def log_density(u):
+        z = z0 + u
+        if abs(z) > _MAX_FISHER_Z:
+            return -math.inf
+        r, log_w = math.tanh(z), _log_one_minus_square(z)
+        return ((1.0 - 0.5 * n) * log_w - 0.5 * math.exp(-log_w) * (squares - 2.0 * r * cross)
+                + float(log_prior(r)))
 
-    ll_curr = _log_lik(rho_current)
-    ll_prop = _log_lik(rho_prop)
-    lp_curr = float(log_prior_fn(rho_current))
-    lp_prop = float(log_prior_fn(rho_prop))
-
-    # Jacobian of the Fisher-z transform: log|dρ/dz| = log(1-ρ²).  It does
-    # NOT cancel (proposal is symmetric in z, not ρ; the factor differs at
-    # ρ* and ρ).  Floor 1-ρ² to avoid -inf when a proposal lands on ±1.
-    _EPS = 1e-300
-    log_jac = (math.log(max(1.0 - rho_prop ** 2, _EPS))
-               - math.log(max(1.0 - rho_current ** 2, _EPS)))
-    log_alpha = (ll_prop + lp_prop) - (ll_curr + lp_curr) + log_jac
-
-    if math.log(rng.uniform()) < log_alpha:
-        return rho_prop, True
-    return rho_current, False
+    return math.tanh(z0 + _slice_from_zero(log_density, 4.0 / math.sqrt(n + 4.0), rng))
 
 
-def _mh_correlation_vine(
-    theta_matrix: np.ndarray,
-    sigma2_list:  np.ndarray,
-    C_current:    np.ndarray,
-    eta:          float,
-    step_sizes:   list[float],
-    rng:          np.random.Generator,
-) -> tuple[np.ndarray, list[bool]]:
-    """Vine-decomposition MH for R×R correlation matrix (R > 2).
+def _slice_correlation_matrix(rows, variances, C, eta, rng):
+    """Draw a G x G correlation matrix, G > 2, under an LKJ(eta) prior.
 
-    Decomposes C into R(R-1)/2 partial correlations via Cholesky-based
-    vine (Lewandowski et al. 2009).  Each partial correlation z_{jk} is
-    updated one at a time via Fisher-z MH.
+    C = L L' is written through its partial correlations
+    p_jk = corr(j, k | 0..k-1), j > k (Lewandowski, Kurowicka and Joe, 2009):
 
-    LKJ log-density in the vine parameterization (eq. 16 of the paper),
-    written with 1-based level index k = 1..R-1:
-        log p ∝ Σ_{k=1}^{R-1} (η - 1 + (R-k-1)/2) × Σ_j log(1 - z_{jk}²)
-    The loop below is 0-based (k = 0..R-2), so the exponent there is the same
-    quantity shifted by one: (η - 1 + (R-k-2)/2).  These are identical, NOT an
-    off-by-one.  Verified: under a flat likelihood this sampler reproduces the
-    analytic LKJ pairwise-correlation variance 1/(2(η+(R-2)/2)+1) at every
-    level; dropping the Fisher-z Jacobian inflates it (toward ±1), and using
-    (R-k-1)/2 in the 0-based loop shrinks it.
+        L_jk = p_jk prod_{m<k} sqrt(1 - p_jm^2),   |C| = prod_{j>k} (1 - p_jk^2),
+        LKJ density of the p_jk:  prod (1 - p_jk^2)^(eta - 1 + (G - k - 2) / 2)
 
-    The chain stores marginal pairwise correlations (back-transformed from
-    the Cholesky factor), not partial correlations.
-
-    Returns
-    -------
-    C_new      : ndarray [R × R], updated correlation matrix
-    accepted   : list[bool], one per partial correlation updated
+    (0-based k), and each p_jk in turn gets one slice-sampling update in
+    arctanh(p_jk), as in _slice_correlation.  ``rows`` [n, G] enter through
+    their cross-product matrix S only: the likelihood is
+    -n/2 log|C| - 1/2 tr(C^-1 S), and p_jk changes row j of L alone.  As with
+    two variables, 1 - R^2(j | 0..j-1) = L_jj^2 stays above 1e-8, so C can
+    always be inverted.
     """
-    R = C_current.shape[0]
+    y = np.asarray(rows, dtype=np.float64) / np.sqrt(np.asarray(variances, dtype=np.float64))
+    n, G = y.shape
+    S = y.T @ y
+    L = np.linalg.cholesky(np.asarray(C, dtype=np.float64))
+    width = 4.0 / math.sqrt(n + 4.0)
 
-    def _corr_to_partial(C: np.ndarray) -> np.ndarray:
-        """Cholesky-based mapping from correlation → partial correlations."""
-        L = np.linalg.cholesky(C)
-        Z = np.zeros((R, R))
-        for k in range(R):
-            Z[k, k] = 1.0
-            for j in range(k + 1, R):
-                Z[j, k] = L[j, k] / np.sqrt(np.maximum(1.0 - np.sum(L[j, :k]**2), 1e-14))
-                Z[j, k] = np.clip(Z[j, k], -0.9999, 0.9999)
-        return Z
+    def row_of_L(partials):
+        """Row j of L, up to its diagonal, from the p_jk of that row."""
+        left = np.concatenate([[1.0], np.cumprod(np.sqrt(1.0 - partials ** 2))])
+        return np.append(partials, 1.0) * left
 
-    def _partial_to_corr(Z: np.ndarray) -> np.ndarray:
-        """Reverse mapping from partial correlations → correlation matrix."""
-        L = np.zeros((R, R))
-        for j in range(R):
-            for k in range(j + 1):
-                if k == 0:
-                    L[j, k] = Z[j, k]
-                else:
-                    L[j, k] = Z[j, k] * np.sqrt(
-                        np.maximum(1.0 - np.sum(L[j, :k]**2), 1e-14)
-                    )
-            # diagonal
-        for j in range(R):
-            diag = 1.0 - np.sum(L[j, :j]**2)
-            L[j, j] = np.sqrt(np.maximum(diag, 1e-14))
-        return L @ L.T
+    for j in range(1, G):
+        partials = np.empty(j)
+        left = 1.0
+        for k in range(j):
+            partials[k] = math.tanh(_fisher_z(L[j, k] / left))
+            left *= math.sqrt(1.0 - partials[k] ** 2)
+        for k in range(j):
+            z0 = _fisher_z(partials[k])
+            power = 1.0 - 0.5 * n + eta - 1.0 + 0.5 * (G - k - 2)
 
-    def _lkj_log_prior(Z: np.ndarray) -> float:
-        """LKJ log-density in partial-correlation parameterization."""
-        log_p = 0.0
-        for k in range(R - 1):
-            exp = eta - 1.0 + (R - k - 2) / 2.0
-            for j in range(k + 1, R):
-                log_p += exp * math.log(max(1.0 - Z[j, k]**2, 1e-14))
-        return log_p
+            def log_density(u, j=j, k=k, z0=z0, power=power, partials=partials):
+                z = z0 + u
+                if abs(z) > _MAX_FISHER_Z:
+                    return -math.inf
+                partials[k] = math.tanh(z)
+                L[j, :j + 1] = row_of_L(partials)
+                if L[j, j] < 1e-4:
+                    return -math.inf
+                A = np.linalg.inv(L)
+                return power * _log_one_minus_square(z) - 0.5 * float(np.sum((A @ S) * A))
 
-    def _log_lik(C: np.ndarray) -> float:
-        try:
-            Sigma = _gibbs.build_sigma(sigma2_list, C)
-            mvn   = _stats.multivariate_normal(mean=np.zeros(R), cov=Sigma)
-            return float(np.sum(mvn.logpdf(theta_matrix)))
-        except (np.linalg.LinAlgError, ValueError):
-            return -np.inf
-
-    Z_current  = _corr_to_partial(C_current)
-    Z_proposed = Z_current.copy()
-    accepted   = []
-
-    idx = 0
-    for k in range(R - 1):
-        for j in range(k + 1, R):
-            step = step_sizes[idx] if idx < len(step_sizes) else 0.1
-
-            z_fish_curr = math.atanh(np.clip(Z_current[j, k], -0.9999, 0.9999))
-            z_fish_prop = z_fish_curr + step * rng.standard_normal()
-            Z_proposed[j, k] = math.tanh(z_fish_prop)
-
-            C_prop = _partial_to_corr(Z_proposed)
-
-            ll_curr = _log_lik(C_current) + _lkj_log_prior(Z_current)
-            ll_prop = _log_lik(C_prop)    + _lkj_log_prior(Z_proposed)
-
-            # Fisher-z Jacobian for the ONE partial correlation moved this step.
-            # Proposal is symmetric in arctanh(z_{jk}); target/prior are in z_{jk};
-            # |dz/d(arctanh z)| = 1 - z^2 differs at prop vs curr and does NOT
-            # cancel.  Same fix as _mh_rho_fisher_z.
-            log_jac = (math.log(max(1.0 - Z_proposed[j, k] ** 2, 1e-300))
-                       - math.log(max(1.0 - Z_current[j, k] ** 2, 1e-300)))
-
-            if math.log(max(rng.uniform(), 1e-300)) < (ll_prop - ll_curr) + log_jac:
-                Z_current = Z_proposed.copy()
-                C_current = C_prop
-                accepted.append(True)
-            else:
-                Z_proposed[j, k] = Z_current[j, k]
-                accepted.append(False)
-            idx += 1
-
-    return C_current, accepted
+            partials[k] = math.tanh(z0 + _slice_from_zero(log_density, width, rng))
+            L[j, :j + 1] = row_of_L(partials)
+    C_new = L @ L.T
+    np.fill_diagonal(C_new, 1.0)
+    return C_new
 
 
 # ===========================================================================
@@ -2481,7 +2382,7 @@ def _corr_log_prior_fn(spec):
     LKJPrior(eta): (eta - 1) log(1 - rho^2), on its bounds if it has any.  A bounded NormalPrior /
     TruncNormalPrior: the Normal kernel on (lower, upper) (default (-1, 1)).
     A bounded BetaPrior: the Beta density of (rho - lower)/(upper - lower).
-    Outside the bounds the density is -inf, so the Fisher-z step rejects.
+    Outside the bounds the density is -inf, so no draw falls there.
     """
     lo = getattr(spec, "lower", None)
     hi = getattr(spec, "upper", None)
@@ -2659,10 +2560,10 @@ def run_chain(
     priors      : Priors from Priors.from_spec() or build_default_priors()
     n_iter      : total iterations (warmup + sampling)
     n_warmup    : iterations discarded before draws are kept.
-                  MH chains adapt their step sizes during this period.
+                  MH blocks adapt their step sizes during this period.
                   In warmup_mode="evidence" it is the hard CAP (n_warmup_max)
-                  of the MH warm-up (0 = automatic).  For pure-Gibbs chains
-                  (no MH block) it is the burn-in length: the given value
+                  of the warm-up (0 = automatic).  For chains with no step
+                  size to tune it is the burn-in length: the given value
                   clamped to [2·M·W, n_iter - min_keep·thin_by], or 2·M·W
                   (600) when 0.
     warmup_mode : "evidence" (default) or "fixed".
@@ -2716,9 +2617,9 @@ def run_chain(
     progress_callback : callable or None.  If given, it is called at each
                   report with keyword arguments t, n_iter, n_warmup, elapsed,
                   rate, eta, loglik (data log-likelihood at the current
-                  state, no prior terms), accept (mean MH acceptance, None for
-                  pure Gibbs), phase ("warmup" / "sample") and label, and the
-                  stderr line is not printed.
+                  state, no prior terms), accept (mean MH acceptance, None
+                  without MH blocks), phase ("warmup" / "sample") and label,
+                  and the stderr line is not printed.
     progress_min_interval : accepted for compatibility; not used (reports are
                   iteration-based, see print_every).
     progress_label : prefix for the progress line (irtree_fit uses it to tag
@@ -2743,7 +2644,7 @@ def run_chain(
 
     InverseWishartPrior on 'theta.correlation':
         For each theta_corr block (all D dimensions when no block is given)
-        the per-dim sigma2 steps and the rho MH steps are replaced by one
+        the per-dim sigma2 steps and the rho updates are replaced by one
         gibbs_Sigma_invwishart draw of the block covariance.
         params['corr_matrix'] stores the covariance Σ of the blocks; their
         sigma2 values are read from its diagonal after each draw, and
@@ -2756,7 +2657,7 @@ def run_chain(
         gibbs_theta_given conditional on logit groups) and logit groups by
         item-wise MH with the conditional prior.  The Σ_b update follows:
         InverseWishartPrior → gibbs_Sigma_invwishart; LKJPrior →
-        _mh_rho_fisher_z (G=2) or _mh_correlation_vine (G>2);
+        _slice_correlation (G=2) or _slice_correlation_matrix (G>2);
         FixedCorrelation → no update.  a-correlation groups: componentwise
         exact Gibbs (truncated to a > 0) or MH on log a for logit groups,
         estimated group variances under LKJ/fixed, then Σ_a.
@@ -2800,11 +2701,9 @@ def run_chain(
         # user-supplied n_warmup is honoured as the cap but clamped into
         # [floor_warmup, cap_from_keep] so it can never starve sampling.
         #
-        # The run-length guard (n_iter big enough for warmup + kept budget) is
-        # only MEANINGFUL when the model actually has MH blocks.  A pure-Gibbs
-        # model (probit nodes, no MH block) has nothing to adapt, so the
-        # guard RAISES only after the adapt states are built and something
-        # needs adapting (see below).
+        # The run-length guard (n_iter big enough for warmup + kept budget)
+        # raises below, for every model: one with nothing to tune needs the
+        # same room for its burn-in.
         _M   = _mcmc_adapt.EVIDENCE_NEED_M
         _W   = _mcmc_adapt.EVIDENCE_WINDOW_W
         _frac = _mcmc_adapt.EVIDENCE_WARMUP_FRACTION
@@ -2815,7 +2714,6 @@ def run_chain(
         min_keep_pre = mk * thin_by
 
         # Does the run have room for warmup + the guaranteed kept budget?
-        # (Enforced only for models with MH blocks; see the deferred raise.)
         _evidence_too_short = n_iter < floor_warmup + min_keep_pre
         # Clamp cap_from_keep up to floor_warmup so n_warmup_eff stays a valid
         # positive schedule length even in the short-run case (which raises
@@ -3089,21 +2987,8 @@ def run_chain(
                     n_warmup_eff, target=target_accept(_Kfull[_c]),
                     evidence=_evidence)
 
-    # Burn-in for pure-Gibbs chains.  With no MH block there is no
-    # freeze test to decide when the chain has left its starting values, so
-    # the burn-in is a fixed number of iterations, under the same rule as the
-    # MH warm-up: the user's n_warmup (if given) clamped into
-    # [2*M*W, n_iter - min_keep*thin_by], otherwise the floor 2*M*W.  Gibbs
-    # draws need no adaptation, but they still start from initial values, and
-    # keeping iteration 0 onward mixed the transient into the posterior.
-    if _evidence and not adapt_states:
-        if n_warmup and n_warmup > 0:
-            n_warmup_eff = max(floor_warmup, min(int(n_warmup), cap_from_keep))
-        else:
-            n_warmup_eff = floor_warmup
-
     # Evidence mode, the default, needs enough iterations for the warm-up
-    # (MH) or burn-in (pure Gibbs) PLUS the guaranteed kept budget.
+    # or burn-in PLUS the guaranteed kept budget.
     if _evidence and _evidence_too_short:
         raise ValueError(
             f"warmup_mode='evidence' needs n_iter >= 2·M·W + min_keep·thin_by "
@@ -3217,7 +3102,7 @@ def run_chain(
                 f"needs more than one slope; give the a prior a fixed variance.")
 
     b_corr_is_iw      = isinstance(b_corr_spec, InverseWishartPrior)
-    # MH-estimated correlation: LKJ (any G) or a bounded scalar prior (G = 2)
+    # Drawn by slice sampling: LKJ (any G) or a bounded scalar prior (G = 2)
     b_corr_is_lkj     = not isinstance(b_corr_spec, (FixedCorrelation, InverseWishartPrior))
 
     a_corr_spec       = priors.type_level.get("a.correlation", FixedCorrelation(rho=0.0))
@@ -3437,20 +3322,6 @@ def run_chain(
             adapt_states.pop(f"a_mh_{r}", None)
             adapt_states.pop(f"a_{r}", None)
 
-    # keep_start: the first iteration whose draw is kept.
-    #   fixed    — known up front = n_warmup_eff.
-    #   evidence — unknown until every MH block has frozen; set to the first
-    #              all-frozen iteration (t_freeze_all) inside the loop.  Until
-    #              then no draw is stored.
-    if _evidence:
-        keep_start = None
-        # Pure Gibbs: nothing to freeze, so sampling starts after the fixed
-        # burn-in resolved above.
-        if not adapt_states:
-            keep_start = n_warmup_eff
-    else:
-        keep_start = n_warmup_eff
-
     # -----------------------------------------------------------------------
     # Main iteration loop
     # -----------------------------------------------------------------------
@@ -3526,11 +3397,35 @@ def run_chain(
         adapt_states[f"b.variance_mh_{g_}"] = make_adapt_state(
             n_warmup_eff, target=target_accept(1), evidence=_evidence)
 
+    # Every block is registered.  The inverse-Wishart proposal for correlated
+    # slopes is only there to report its acceptance rate: it has no step size,
+    # so there is nothing to wait for.
+    _untuned = {key for key in adapt_states if key.startswith("a.cov_mh_")}
+
+    # keep_start: the first iteration whose draw is kept.
+    #   fixed: n_warmup, known up front.
+    #   evidence, something to tune: unknown until every tuned block has
+    #       frozen; set inside the loop.  Until then no draw is stored.
+    #   evidence, nothing to tune: no freeze test can say when the chain has
+    #       left its starting values, so the burn-in is a fixed number of
+    #       iterations, under the same rule as the cap of the warm-up: the
+    #       user's n_warmup (if given) clamped into
+    #       [2*M*W, n_iter - min_keep*thin_by], otherwise 2*M*W.
+    if not _evidence:
+        keep_start = n_warmup_eff
+    elif adapt_states.keys() - _untuned:
+        keep_start = None
+    else:
+        n_warmup_eff = (max(floor_warmup, min(int(n_warmup), cap_from_keep))
+                        if n_warmup and n_warmup > 0 else floor_warmup)
+        keep_start = n_warmup_eff
+
     def _tally(key, acc):
-        """Adapt during warmup; afterwards keep counting acceptances."""
+        """Adapt during warmup; afterwards (and for a block with nothing to
+        tune) only count acceptances."""
         if key not in adapt_states:
             return
-        if t < adapt_until:
+        if t < adapt_until and key not in _untuned:
             adapt_states[key] = adapt_step(adapt_states[key], acc, t)
         else:
             st_ = adapt_states[key]
@@ -4946,34 +4841,14 @@ def run_chain(
                     params["corr_matrix"] = S_full
                 else:
                     C_full = np.array(params["corr_matrix"], dtype=np.float64, copy=True)
-                    k0 = 0                       # offset of the block's pairs
                     for b_ in _th_blocks:
-                        G_b = len(b_)
-                        n_pb = G_b * (G_b - 1) // 2
-                        keys_b = [f"rho_{k0 + j}" for j in range(n_pb)]
                         s2_b = [params["sigma2"][d_] for d_ in b_]
-                        if G_b == 2:
-                            _lkj_log_prior_r2 = _theta_rho_lp
-                            step_rho = (adapt_states[keys_b[0]].step_size
-                                        if keys_b[0] in adapt_states else 0.1)
-                            rho_new, acc_rho = _mh_rho_fisher_z(
-                                theta_matrix[:, b_], s2_b, C_full[b_[0], b_[1]],
-                                _lkj_log_prior_r2, step_rho, rng,
-                            )
-                            C_full[b_[0], b_[1]] = C_full[b_[1], b_[0]] = rho_new
-                            acc_list = [acc_rho]
+                        if len(b_) == 2:
+                            C_full[b_[0], b_[1]] = C_full[b_[1], b_[0]] = _slice_correlation(
+                                theta_matrix[:, b_], s2_b, C_full[b_[0], b_[1]], _theta_rho_lp, rng)
                         else:
-                            step_list = [adapt_states[k_].step_size if k_ in adapt_states
-                                         else 0.1 for k_ in keys_b]
-                            C_b, acc_list = _mh_correlation_vine(
-                                theta_matrix[:, b_], s2_b, C_full[np.ix_(b_, b_)],
-                                lkj_eta, step_list, rng,
-                            )
-                            C_full[np.ix_(b_, b_)] = C_b
-                        for k_, acc in zip(keys_b, acc_list, strict=True):
-                            if k_ in adapt_states and t < adapt_until:
-                                adapt_states[k_] = adapt_step(adapt_states[k_], acc, t)
-                        k0 += n_pb
+                            C_full[np.ix_(b_, b_)] = _slice_correlation_matrix(
+                                theta_matrix[:, b_], s2_b, C_full[np.ix_(b_, b_)], lkj_eta, rng)
                     params["corr_matrix"] = C_full
 
         # --- b.mean update: exact Normal draw per estimated mean ---
@@ -5109,39 +4984,17 @@ def run_chain(
                         b_matrix, mu_cg, Psi0_b, nu0_b, rng,
                     )
                 elif b_corr_is_lkj:
-                    # MH on scalar rho (G=2) or vine (G>2), on the centred b
+                    # Slice updates given the centred b
                     b_matrix = (np.column_stack([params["b"][cg[k]] for k in range(G_cg)])
                                 - mu_cg[None, :])
                     tau2_vec = np.array([params["b.variance"][g]["b"] for g in cg])
                     if G_cg == 2:
-                        rho_curr = params["b.corr_matrix"][cg_idx][0, 1]
-                        _b_lkj_prior = _b_rho_lp
-                        key_b_rho = f"b_rho_{cg_idx}_0"
-                        step_b = adapt_states[key_b_rho].step_size if key_b_rho in adapt_states else 0.1
-                        rho_new, acc_b = _mh_rho_fisher_z(
-                            b_matrix, tau2_vec.tolist(), rho_curr,
-                            _b_lkj_prior, step_b, rng,
-                        )
-                        params["b.corr_matrix"][cg_idx] = np.array([[1.0, rho_new],
-                                                                      [rho_new, 1.0]])
-                        if key_b_rho in adapt_states and t < adapt_until:
-                            adapt_states[key_b_rho] = adapt_step(adapt_states[key_b_rho], acc_b, t)
+                        rho_new = _slice_correlation(
+                            b_matrix, tau2_vec, params["b.corr_matrix"][cg_idx][0, 1], _b_rho_lp, rng)
+                        params["b.corr_matrix"][cg_idx] = np.array([[1.0, rho_new], [rho_new, 1.0]])
                     else:
-                        step_list_b = [
-                            adapt_states[f"b_rho_{cg_idx}_{idx}"].step_size
-                            if f"b_rho_{cg_idx}_{idx}" in adapt_states else 0.1
-                            for idx in range(G_cg * (G_cg - 1) // 2)
-                        ]
-                        C_new_b, acc_list_b = _mh_correlation_vine(
-                            b_matrix, tau2_vec.tolist(),
-                            params["b.corr_matrix"][cg_idx],
-                            b_corr_lkj_eta, step_list_b, rng,
-                        )
-                        params["b.corr_matrix"][cg_idx] = C_new_b
-                        for idx, acc in enumerate(acc_list_b):
-                            key = f"b_rho_{cg_idx}_{idx}"
-                            if key in adapt_states and t < adapt_until:
-                                adapt_states[key] = adapt_step(adapt_states[key], acc, t)
+                        params["b.corr_matrix"][cg_idx] = _slice_correlation_matrix(
+                            b_matrix, tau2_vec, params["b.corr_matrix"][cg_idx], b_corr_lkj_eta, rng)
                 # FixedCorrelation: no update
 
                 # Estimated means of the correlated groups, jointly:
@@ -5310,38 +5163,18 @@ def run_chain(
                                 - mu_a_vec[None, :])
                     var_vec_lkj = [_a_group_var(cg[k]) for k in range(G_cg)]
                     if G_cg == 2:
-                        rho_curr_a = params["a.corr_matrix"][cg_idx][0, 1]
                         _vv_a = np.array(var_vec_lkj, float)
 
                         def _a_lkj_prior(r_, _vv_a=_vv_a):
                             # prior of rho plus the truncation factor C^(-I)
                             return _a_rho_lp(r_) - n_items_a * _log_orthant2(mu_a_vec, _vv_a, r_)
-                        key_a_rho = f"a_rho_{cg_idx}_0"
-                        step_a = adapt_states[key_a_rho].step_size if key_a_rho in adapt_states else 0.1
-                        rho_new_a, acc_a = _mh_rho_fisher_z(
-                            a_matrix, var_vec_lkj, rho_curr_a,
-                            _a_lkj_prior, step_a, rng,
-                        )
-                        params["a.corr_matrix"][cg_idx] = np.array([[1.0, rho_new_a],
-                                                                      [rho_new_a, 1.0]])
-                        if key_a_rho in adapt_states and t < adapt_until:
-                            adapt_states[key_a_rho] = adapt_step(adapt_states[key_a_rho], acc_a, t)
+                        rho_new_a = _slice_correlation(
+                            a_matrix, var_vec_lkj, params["a.corr_matrix"][cg_idx][0, 1],
+                            _a_lkj_prior, rng)
+                        params["a.corr_matrix"][cg_idx] = np.array([[1.0, rho_new_a], [rho_new_a, 1.0]])
                     else:
-                        step_list_a = [
-                            adapt_states[f"a_rho_{cg_idx}_{idx}"].step_size
-                            if f"a_rho_{cg_idx}_{idx}" in adapt_states else 0.1
-                            for idx in range(G_cg * (G_cg - 1) // 2)
-                        ]
-                        C_new_a, acc_list_a = _mh_correlation_vine(
-                            a_matrix, var_vec_lkj,
-                            params["a.corr_matrix"][cg_idx],
-                            a_corr_lkj_eta, step_list_a, rng,
-                        )
-                        params["a.corr_matrix"][cg_idx] = C_new_a
-                        for idx, acc in enumerate(acc_list_a):
-                            key = f"a_rho_{cg_idx}_{idx}"
-                            if key in adapt_states and t < adapt_until:
-                                adapt_states[key] = adapt_step(adapt_states[key], acc, t)
+                        params["a.corr_matrix"][cg_idx] = _slice_correlation_matrix(
+                            a_matrix, var_vec_lkj, params["a.corr_matrix"][cg_idx], a_corr_lkj_eta, rng)
                 # FixedCorrelation: no update
         # ==========================================================================
         # Covariate coefficients (beta, kappa, gamma) and missing covariates
@@ -5750,16 +5583,16 @@ def run_chain(
                                 _miss_prior(_miss_prior_name[_code]))
         # ==========================================================================
 
-        # --- Evidence mode: detect when the LAST MH block has frozen ---
+        # --- Evidence mode: detect when the LAST tuned block has frozen ---
         # All adapt_step calls for iteration t are done by now.  The draw at the
         # freezing iteration itself used the pre-freeze step size, so the first
         # fully-fixed-kernel draw is t+1; keep_start is set accordingly.
         # Safety net: once the minimum warm-up has passed, a block that has
         # never proposed is not part of the sampler; ignore it rather than
         # wait forever for it to freeze.
-        if _evidence and keep_start is None and adapt_states \
+        if keep_start is None \
                 and all(s_.frozen or (t >= floor_warmup and s_.n_proposed == 0)
-                        for s_ in adapt_states.values()):
+                        for key_, s_ in adapt_states.items() if key_ not in _untuned):
             keep_start = t + 1
 
         # --- Store sample ---
@@ -5941,7 +5774,7 @@ def run_chain(
 
         # progress: emits every print_every iterations.  loglik is the
         # current data log-likelihood (cache.total, no priors); accept is the
-        # running mean over MH blocks (None -> omitted for pure Gibbs).
+        # running mean over MH blocks (None -> omitted without any).
         _reporter.step(
             t,
             loglik=float(cache.total),

@@ -344,8 +344,8 @@ class IRTree:
         an int as a shortcut for ``"fixed"`` with that many warm-up
         iterations.  ``n_warmup`` has the meaning it has in
         :func:`irtree.irtree_fit` for the chosen mode (evidence mode: an
-        optional cap, or the burn-in of a pure-Gibbs model; fixed mode: the
-        warm-up length).  ``min_keep`` is the evidence-mode number of kept
+        optional cap, or the burn-in of a model with nothing to tune; fixed
+        mode: the warm-up length).  ``min_keep`` is the evidence-mode number of kept
         draws per chain.  ``starts="spread"`` gives every chain after the
         first its own starting values (``"same"``: one set for all).  Remaining keyword arguments pass through to
         :func:`irtree.irtree_fit`.

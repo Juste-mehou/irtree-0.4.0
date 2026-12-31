@@ -6,6 +6,22 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (slow mixing of correlations)
+- An estimated correlation, between traits or between the locations or slopes of
+  different nodes, took one small random step per iteration. Each iteration now
+  draws it from its full conditional by slice sampling, with nothing to tune (full
+  conditionals §3.3). In a disengagement tree with 1,500 persons and 25 items, the
+  trait correlation went from 242 to 851 effective draws out of 4,000 at 2PL nodes,
+  and from 250 to 626 at Rasch nodes, in the same time.
+- Trees of 2PL and 3PL probit nodes under the default priors now have nothing left to
+  tune. Like other such models they discard the first 600 iterations (before, the
+  step size of the correlation decided, usually after 400).
+- With an inverse-Wishart prior on the correlation of slopes, draws were kept only
+  after half of the run: the warm-up waited for a block that has no step size. It no
+  longer does.
+- `accept_rates` and `frozen_at` no longer list correlations. The same seed gives
+  different draws than before for models with an estimated correlation.
+
 ### Fixed (slow mixing of the common scale of traits and slopes)
 - Multiplying traits and locations by a constant and dividing the slopes by it
   changes no likelihood, and nothing in the sampler moved that constant, so all
