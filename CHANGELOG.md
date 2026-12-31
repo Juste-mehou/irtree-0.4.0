@@ -6,6 +6,23 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (posterior predictive checks: item pairs left out, simulations of another fit)
+- Two items that always agree have an infinite Mantel-Haenszel ratio. `fit.ppmc()`
+  treated it as missing and left the pair out without a word, so the strongest
+  dependence in the data did not show. The logarithm of the ratio is now `inf` (`-inf`
+  for a ratio of 0). Such a pair counts as beyond 3 SDs when fewer than 0.27% of the
+  simulated datasets have the same (very easy or hard items can, by chance), and
+  `print(check)` names it.
+- `print(check)` names the items and pairs that it leaves out because they have no
+  value to compare, and says why.
+- `fit.ppmc(sims=...)` accepted simulations from a fit to other data, or from another
+  fit to the same data, and its checks then described that fit. It now raises an
+  error.
+- `fit.ppmc(n=0)` says that `n` must be at least 1.
+- A pair that had a value keeps its observed value, mean, SD and difference. Its 95%
+  interval changes only when some simulated datasets have an infinite ratio, which the
+  interval left out before.
+
 ### Fixed (slow mixing of items shared or correlated across nodes)
 - Slopes, locations and guessing parameters that are shared or correlated across
   binary probit nodes now also move with the latent responses integrated out (full
@@ -100,8 +117,7 @@ All notable changes to `irtree` are documented here. The format follows
   `difference` (replicated mean minus observed value); `rep_median` and `ppp` are
   gone. A PPP-value shows how unusual the observed value is, not how large the
   misfit is.
-- Odds ratios and Mantel-Haenszel statistics are reported as logarithms. A
-  Mantel-Haenszel statistic of 0 is undefined, like one with a zero denominator.
+- Odds ratios and Mantel-Haenszel statistics are reported as logarithms.
 - `print(check)` counts the differences beyond 2 and 3 SDs. The matrix drawn by
   `check.plot()` shows differences in SDs.
 - New: `check.replicated(name)` returns the observed and the replicated values, for

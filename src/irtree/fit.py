@@ -545,7 +545,8 @@ class IRTreeFit:
             the person reached the node, in ``bins`` equal intervals; persons
             with fewer than ``min_items`` such items are left out.
         sims : Simulations, optional
-            Datasets from :meth:`simulate` to check, in place of new ones.
+            Datasets that :meth:`simulate` returned for this fit, in place of
+            new ones.  Datasets from another fit are refused.
         progress : bool
             Print the expected duration when it exceeds a few seconds.
 

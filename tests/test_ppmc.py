@@ -7,6 +7,9 @@
   simulated: none (the fitted model itself), unequal discriminations, two
   blocks of items at a node fitted with one dimension, and a trait that is not
   normal.
+* Two items with identical answers and an item that everyone answers alike: the
+  first must stand out, and the summary must name what it leaves out.
+* Simulated datasets are accepted only from the fit that is checked.
 """
 import warnings
 
@@ -65,6 +68,14 @@ def _data(kind="correct", P=400, I=10, seed=0, rapid=1.0):
 def correct():
     Y = _data("correct")
     Y[np.random.default_rng(9).random(Y.shape) < 0.04] = np.nan
+    return Y, _fit(Y)
+
+
+@pytest.fixture(scope="module")
+def duplicated():
+    """Items 1 and 2 have identical answers, and everyone gets item 10 right."""
+    Y = _data("correct", seed=21)
+    Y[:, 1], Y[:, 9] = Y[:, 0], 3
     return Y, _fit(Y)
 
 
@@ -246,10 +257,8 @@ def test_mantel_haenszel_against_loops():
         ok = tot > 0
         num = (strata[ok, 1, 1] * strata[ok, 0, 0] / tot[ok]).sum()
         den = (strata[ok, 1, 0] * strata[ok, 0, 1] / tot[ok]).sum()
-        if num > 0 and den > 0:
-            assert got_mh[e] == pytest.approx(np.log(num / den))
-        else:
-            assert np.isnan(got_mh[e])
+        assert num > 0 and den > 0                                  # the zeros have their own test
+        assert got_mh[e] == pytest.approx(np.log(num / den))
     # the documented example: no dependence within groups, though the mixed table has some
     low, high = [(1, 1)] * 4 + [(1, 0)] * 16 + [(0, 1)] * 16 + [(0, 0)] * 64, \
                 [(1, 1)] * 64 + [(1, 0)] * 16 + [(0, 1)] * 16 + [(0, 0)] * 4
@@ -258,6 +267,24 @@ def test_mantel_haenszel_against_loops():
     ya = np.hstack([pair, rest])
     r = np.ones_like(ya)
     assert pp._mantel_haenszel(ya, r, (np.array([0]), np.array([1])), 5, 5)[0] == pytest.approx(0.0)
+
+
+def test_mantel_haenszel_ratios_that_are_infinite_zero_or_undefined():
+    """Persons who differ on the two items all differ in one direction, or nobody
+    differs: infinite.  The same for agreeing: 0.  An item with one answer: no value."""
+    rng = np.random.default_rng(7)
+    P = 80
+    a = (rng.random(P) < 0.5).astype(float)
+    harder = a * (rng.random(P) < 0.6)                               # 1 only where a is 1
+    y1 = np.column_stack([a, a, harder, 1 - a, np.ones(P), rng.random((P, 6)) < 0.5]).astype(float)
+    pairs = np.triu_indices(5, 1)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")                              # no message about log(0)
+        got = pp._mantel_haenszel(y1, np.ones_like(y1), pairs, 4, 2)
+    inf, nan = np.inf, np.nan
+    want = {(0, 1): inf, (0, 2): inf, (1, 2): inf, (0, 3): -inf, (1, 3): -inf, (2, 3): -inf,
+            (0, 4): nan, (1, 4): nan, (2, 4): nan, (3, 4): nan}
+    np.testing.assert_array_equal(got, [want[int(i), int(j)] for i, j in zip(*pairs, strict=True)])
 
 
 def test_biserial_and_category_counts_against_loops():
@@ -295,6 +322,44 @@ def test_difference_and_sd_of_the_replicated_values():
     np.testing.assert_allclose(st.in_sd(), [1.5 / sd[0], 0.0, np.nan, 0.0, np.nan])
     st.observed = np.array([0.5, 2.0, 1.0, 3.0, 5.0])                   # never reproduced
     assert st.in_sd()[3] == -np.inf
+
+
+def test_an_infinite_value_is_judged_by_how_often_the_replications_have_it():
+    from scipy.special import ndtri
+    n, inf = 1000, np.inf
+    count = np.array([0, 2, 3, 20, 30, 400, 600])                       # infinite replications
+    reps = np.tile(np.linspace(-1.0, 1.0, n)[:, None], count.size)
+    for e, k in enumerate(count):
+        reps[n - k:, e] = inf
+    pairs = {"node": np.ones(7, int), "item_a": np.arange(1, 8), "item_b": np.arange(11, 18)}
+    st = pp._Stat("mantel_haenszel", pairs, np.full(7, inf), reps)
+    z = st.in_sd()
+    assert z[0] == -inf and np.isnan(z[6])                              # never; in most of them
+    np.testing.assert_allclose(z[1:6], ndtri(count[1:6] / n / 2))
+    # mean and SD of the finite values; the interval counts the infinite ones
+    mean, sd = st.moments()
+    assert mean[3] == pytest.approx(reps[:980, 3].mean())
+    assert sd[3] == pytest.approx(reps[:980, 3].std(ddof=1))
+    lo, hi = st.interval()
+    assert np.isfinite(lo).all() and np.isfinite(hi[:4]).all() and (hi[4:] == inf).all()
+    # beyond 3 SDs: fewer than 0.27% of the replications have it; outside the interval: 2.5%
+    chk = pp.PPMC(stats={"mantel_haenszel": st}, n=n)
+    _z, ok, out, beyond = chk._extreme(st)
+    np.testing.assert_array_equal(ok, [1, 1, 1, 1, 1, 1, 0])
+    np.testing.assert_array_equal(out, [1, 1, 1, 1, 0, 0, 0])
+    np.testing.assert_array_equal(beyond, [1, 1, 0, 0, 0, 0, 0])
+    # the summary names the pairs that stand out, not those that the model gives often enough
+    text = " ".join(chk.summary().split())
+    assert ("2 pairs with an infinite ratio, the strongest association possible: "
+            "items 1 and 11, 2 and 12 mantel_haenszel, node 1: 1 of 7 pairs left out: items 7 and 17 ") in text
+    # a ratio of 0 is the mirror image
+    mirror = pp._Stat("mantel_haenszel", pairs, -st.observed, -reps)
+    np.testing.assert_allclose(mirror.in_sd(), -z)
+    text = " ".join(pp.PPMC(stats={"mantel_haenszel": mirror}, n=n).summary().split())
+    assert "2 pairs with a ratio of 0, the strongest negative association possible: items 1 and 11, 2 and 12 " in text
+    # the share is that among the defined replications
+    reps[:250] = np.nan
+    np.testing.assert_allclose(st.in_sd()[1:5], ndtri(count[1:5] / 750 / 2))
 
 
 # ---------------------------------------------------------------------------
@@ -350,9 +415,84 @@ def test_a_trait_that_is_not_normal_shows_in_the_category_counts():
     assert counts.groupby("category")["observed"].sum().eq(400).all()   # every person counted once
 
 
+def test_items_that_always_agree_stand_out(duplicated):
+    """Their Mantel-Haenszel ratio is infinite: the strongest dependence, not a missing value."""
+    pytest.importorskip("matplotlib").use("Agg")
+    import matplotlib.pyplot as plt
+    _Y, fit = duplicated
+    chk = _quiet(fit.ppmc, 200, statistics=["mantel_haenszel"], progress=False)
+    text = " ".join(chk.summary().split())
+    for k, node in enumerate(("1 disengagement", "2 ability")):
+        t = chk.table("mantel_haenszel", node=k + 1)
+        pair = t[(t["item_a"] == 1) & (t["item_b"] == 2)].iloc[0]
+        assert pair["observed"] == np.inf and pair["difference"] == -np.inf
+        assert pair["rep_hi"] < 3 and np.isfinite(pair[["rep_mean", "rep_sd", "rep_lo"]].to_numpy(float)).all()
+        assert (f"mantel_haenszel, node {node}: 1 pair with an infinite ratio, the strongest "
+                "association possible: items 1 and 2") in text
+    fig = chk.plot("mantel_haenszel", node=2)
+    shown = fig.axes[0].images[0].get_array()
+    assert shown[1, 0] < -3 and not np.ma.getmaskarray(shown)[1, 0]          # the outermost red
+    crossed = {(int(y), int(x)) for x, y in zip(*fig.axes[0].lines[0].get_data(), strict=True)}
+    assert crossed == {(9, x) for x in range(9)}                             # only pairs with item 10
+    plt.close(fig)
+
+
+def test_the_summary_names_what_it_leaves_out(duplicated):
+    Y, fit = duplicated
+
+    def own(y):
+        with np.errstate(divide="ignore"):
+            return np.log(np.nansum(y == 2, axis=0))                         # -inf for item 10
+
+    chk = _quiet(fit.ppmc, 200, statistic={"own": own, "none": lambda y: np.nan}, progress=False)
+    text = " ".join(chk.summary().split())
+    for node in ("1 disengagement", "2 ability"):
+        assert f"biserial, node {node}: 1 of 10 items left out: 10 " in text
+        assert f"mantel_haenszel, node {node}: 9 of 45 pairs left out: 9 with item 10 " in text
+    assert "min_items=5 other items, or nearly everyone answers an item alike" in text
+    assert "own: 1 of 10 elements left out: 10 " in text and "none: left out " in text
+    assert np.isnan(chk.table("biserial", node=2)["observed"].iloc[9])
+    # nothing left out, nothing said
+    assert "left out" not in _quiet(fit.ppmc, 200, statistics=["category_counts"]).summary()
+    # with 6 items a pair has 4 others, fewer than min_items
+    six = _fit(Y[:, 2:8], n_iter=300)
+    text = _quiet(six.ppmc, 60, statistics=["mantel_haenszel"]).summary()
+    assert "mantel_haenszel, node 1 disengagement: all 15 pairs left out" in text
+    assert "all 15" not in _quiet(six.ppmc, 60, statistics=["mantel_haenszel"], min_items=4).summary()
+
+
 # ---------------------------------------------------------------------------
 # 4. Interface
 # ---------------------------------------------------------------------------
+def test_simulations_of_another_fit_are_refused(correct, duplicated):
+    Y, fit = correct
+    sims = _quiet(fit.simulate, 5)
+    with pytest.raises(ValueError, match="a fit to other data"):             # same persons and items
+        _quiet(duplicated[1].ppmc, sims=sims)
+    with pytest.raises(ValueError, match="a fit to other data"):             # fewer persons
+        _quiet(_fit(Y[:200], n_iter=300).ppmc, sims=sims)
+    again = _fit(Y, n_iter=300, seed=3)
+    with pytest.raises(ValueError, match="another fit to the same data"):
+        _quiet(again.ppmc, sims=sims)
+    assert _quiet(again.ppmc, sims=_quiet(again.simulate, 5), statistics=["biserial"]).n == 5
+    # datasets put together by hand say nothing about their fit: the data must agree
+    parts = dict(array=sims.array, observed=sims.observed, draws=sims.draws, categories_start=1,
+                 mapping=sims.mapping)
+    assert _quiet(fit.ppmc, sims=pp.Simulations(**parts), statistics=["biserial"]).n == 5
+    for wrong in (dict(observed=sims[0]), dict(array=sims.array[:, :200])):
+        with pytest.raises(ValueError, match="a fit to other data"):
+            _quiet(fit.ppmc, sims=pp.Simulations(**{**parts, **wrong}))
+
+
+def test_number_of_datasets(correct):
+    _Y, fit = correct
+    for n in (0, -3):
+        with pytest.raises(ValueError, match="n must be at least 1"):
+            _quiet(fit.ppmc, n)
+    text = _quiet(fit.ppmc, 1, statistics=["biserial", "mantel_haenszel"]).summary()
+    assert "one dataset has no SD" in text and "left out" not in text
+
+
 def test_custom_statistics_and_given_simulations(correct):
     Y, fit = correct
     sims = _quiet(fit.simulate, 40)

@@ -20,6 +20,8 @@ import warnings
 
 import numpy as np
 
+from irtree.predictive import quantiles
+
 _OBS = "#1f5f8b"          # observed values
 _REP = "#8a8a8a"          # replicated values
 _BAND = "#d9d9d9"
@@ -54,10 +56,10 @@ def _clean(ax) -> None:
 
 def _mean_and_intervals(reps):
     """Mean, limits of the 90% interval, limits of the 95% interval."""
+    lo, lo90, hi90, hi = quantiles(reps, [0.025, 0.05, 0.95, 0.975])
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", RuntimeWarning)
-        lo, lo90, hi90, hi = np.nanquantile(reps, [0.025, 0.05, 0.95, 0.975], axis=0)
-        return np.nanmean(reps, axis=0), (lo90, hi90), (lo, hi)
+        return np.nanmean(np.where(np.isfinite(reps), reps, np.nan), axis=0), (lo90, hi90), (lo, hi)
 
 
 def _intervals(ax, x, obs, reps, tick_labels=None) -> None:
@@ -92,7 +94,7 @@ def _hist(ax, obs: float, reps: np.ndarray, title: str) -> None:
         rep = f", replicated {r.mean():.3g} (SD {r.std(ddof=1):.3g})" if r.size > 1 else ""
         ax.set_title(f"{title}\nobserved {obs:.3g} (line){rep}", fontsize=9)
     else:
-        ax.set_title(title, fontsize=9)
+        ax.set_title(f"{title}\nobserved {obs:.3g}", fontsize=9)
     ax.set_ylabel("replicated datasets", fontsize=8)
     _clean(ax)
 
@@ -100,7 +102,9 @@ def _hist(ax, obs: float, reps: np.ndarray, title: str) -> None:
 def _matrix(ax, grid: np.ndarray, labels, title: str) -> None:
     """Differences of item pairs, in SDs, as a matrix in five steps."""
     from matplotlib.colors import BoundaryNorm, ListedColormap
-    ax.imshow(np.ma.masked_invalid(grid), cmap=ListedColormap(_STEPS).with_extremes(bad="white"),
+    # an infinite difference (complete agreement) belongs to the outermost steps
+    shown = np.ma.masked_invalid(np.clip(grid, -1e6, 1e6))
+    ax.imshow(shown, cmap=ListedColormap(_STEPS).with_extremes(bad="white"),
               norm=BoundaryNorm([-1e300, -3, -2, 2, 3, 1e300], 5), interpolation="nearest")
     n = grid.shape[0]
     if n <= 40:
@@ -110,7 +114,7 @@ def _matrix(ax, grid: np.ndarray, labels, title: str) -> None:
         ax.set_yticks(np.arange(-0.5, n), minor=True)
         ax.grid(which="minor", color="white", lw=0.6)
         ax.tick_params(which="minor", length=0)
-    # pairs of the lower triangle that could not be computed: crossed out
+    # pairs of the lower triangle that could not be compared: crossed out
     rr, cc = np.where(np.tri(n, k=-1, dtype=bool) & np.isnan(grid))
     ax.plot(cc, rr, linestyle="none", marker="x", color=_REP, markersize=3, mew=0.6)
     for side in ax.spines.values():
@@ -151,7 +155,7 @@ def plot_statistic(check, name: str, node: int | None = None):
         fig.legend(handles=[Patch(color=c, label=t) for c, t in
                             zip(_STEPS, _STEP_LABELS, strict=True)]
                    + [Line2D([], [], linestyle="none", marker="x", color=_REP, markersize=4,
-                             label="not computed (too few persons)")],
+                             label="left out (too few persons, or answers nearly all alike)")],
                    title="Difference in SDs of the replicated values", loc="lower center",
                    ncol=2 if len(nodes) == 1 else 3, fontsize=7, title_fontsize=8, frameon=False)
         fig.tight_layout(rect=(0, 0.14, 1, 1))
