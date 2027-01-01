@@ -1012,7 +1012,7 @@ It is applied to a dimension when every member of each b-group used on it is on 
 
 $$\eta = b - Q\kappa; \qquad \kappa \sim p(\kappa \mid \eta); \qquad b = \eta + Q\kappa$$
 
-is an exact Gibbs step in the centred parameterization, and it leaves every likelihood term (and every cached logit likelihood) unchanged. $p(\kappa \mid \eta)$ is a Bayesian linear regression, $\mu_b - \eta_i = Q_i^\top\kappa + e_i$ with $e_i \sim \mathcal{N}(0, \tau^2)$, under κ's Normal prior. For β the centred location is $\zeta_{pd} = \theta_{pd} + X_p^\top\beta$, and the regression uses the conditional prior of $\theta_{pd}$ given the other dimensions (precision $\Lambda_{dd}$). Interleaving the non-centred draws (§2.11.1) with this centred one combines the strengths of both: whichever form mixes well for the data at hand dominates. Implemented inline in `run_chain` (`_asis_draw`), after the coefficient draws; skipped for a group when some node sharing $b$ (or θ) does not use the coefficient, or when $b$ is in a b-correlation group. At an augmented GRM node $Q_i^\top\kappa$ sits in the mean of $Z$ and the thresholds in its cut points, and the κ move shifts both by $\delta_i = Q_i^\top(\kappa' - \kappa)$; the latent responses of item $i$ are shifted by $a_i\delta_i$ ($\delta_i$ without discriminations) so that they keep matching their outcomes and the latent regression. Without that shift a later block conditioning on $Z$ in the same iteration (the missing covariates) would see latent responses that no longer belong to the current parameters.
+is an exact Gibbs step in the centred parameterization, and it leaves every likelihood term (and every cached logit likelihood) unchanged. $p(\kappa \mid \eta)$ is a Bayesian linear regression, $\mu_b - \eta_i = Q_i^\top\kappa + e_i$ with $e_i \sim \mathcal{N}(0, \tau^2)$, under κ's Normal prior. For β the centred location is $\zeta_{pd} = \theta_{pd} + X_p^\top\beta$, and the regression uses the conditional prior of $\theta_{pd}$ given the other dimensions (precision $\Lambda_{dd}$). Interleaving the non-centred draws (§2.11.1) with this centred one combines the strengths of both: whichever form mixes well for the data at hand dominates. Implemented inline in `run_chain` (`_asis_draw`), after the coefficient draws; skipped for a group when some node sharing $b$ (or θ) does not use the coefficient. At an augmented GRM node $Q_i^\top\kappa$ sits in the mean of $Z$ and the thresholds in its cut points, and the κ move shifts both by $\delta_i = Q_i^\top(\kappa' - \kappa)$; the latent responses of item $i$ are shifted by $a_i\delta_i$ ($\delta_i$ without discriminations) so that they keep matching their outcomes and the latent regression. Without that shift a later block conditioning on $Z$ in the same iteration (the missing covariates) would see latent responses that no longer belong to the current parameters.
 
 **With an estimated location mean** the intercept joins each draw, so uncentered covariates do not slow the chain:
 
@@ -1028,6 +1028,16 @@ is one regression with one intercept per slot. With $d_i$ the row of item $i$ (t
 $$A = \text{diag}(v_0)^{-1} + \sum_i \frac{J_i}{\tau_{s(i)}^2}\, d_i d_i^\top, \qquad h = \frac{m_0}{v_0} + \sum_i \frac{d_i}{\tau_{s(i)}^2} \sum_{j=1}^{J_i} \eta_{ij}, \qquad (\mu, \kappa) \sim \mathcal{N}(A^{-1}h, A^{-1}).$$
 
 A fixed $\mu_s$ is subtracted from $\eta_{ij}$ and has no column. The order of an item's thresholds does not enter: they move together, and the normalizing constant of the ordered GRM prior ($1/J_i!$) does not depend on $\mu_s$ or $\tau_s^2$. At an augmented mixed node only the polytomous items' latent responses are shifted; a binary item's mean $\theta - b + Q^\top\kappa$ has not moved.
+
+**Locations correlated across nodes.** Let $k = 1, \dots, G$ index the location groups of a correlation group, $\Lambda = \Sigma_b^{-1}$, and $\eta_{ik} = b_{ik} - Q_i^\top\kappa_k$. Across $k$,
+
+$$\eta_i = \mu - (Q_i^\top\kappa_1, \dots, Q_i^\top\kappa_G)^\top + e_i, \qquad e_i \sim \mathcal{N}_G(0, \Sigma_b),$$
+
+one regression with correlated errors. With $c$ all its coefficients (the estimated means and every $\kappa_k$, prior means $m_0$ and variances $v_0$), $d_{ik}$ the row of item $i$ in group $k$, and $y_{ik}$ equal to $\eta_{ik}$ less its mean when that is fixed,
+
+$$A = \text{diag}(v_0)^{-1} + \sum_i\sum_{k,l} \Lambda_{kl}\, d_{ik} d_{il}^\top, \qquad h = \frac{m_0}{v_0} + \sum_i\sum_{k,l}\Lambda_{kl}\, d_{ik}\, y_{il}, \qquad c \sim \mathcal{N}(A^{-1}h, A^{-1}).$$
+
+A group whose nodes do not use a coefficient enters with $d_{ik} = 0$ and $y_{ik} = b_{ik} - \mu_k$. The coefficients are drawn together because $\kappa_k$ alone, given $b_{il}$ for $l \neq k$, can move only as far as the correlation with those locations allows: with a strong correlation the chain would still crawl.
 
 ### 5.4 Item step with $Z$ integrated out (binary probit nodes)
 
@@ -1108,12 +1118,15 @@ the log prior density at the moved values plus the log Jacobian of the move, tak
 | $n$ locations or coefficients, mean $\mu$ and variance $v$ fixed | $-\tfrac{1}{2v}\sum(cx - \mu)^2 + nu$ |
 | the same, $v$ moved | $-\tfrac{1}{2v}\sum(x - \mu/c)^2$, and $-2\alpha u - \beta/(c^2 v)$ from its Inverse-Gamma prior |
 | the same, $\mu$ moved | $-\tfrac{c^2}{2v}\sum(x-\mu)^2 + nu$ (nothing if $v$ moves too), and $-\tfrac{1}{2v_0}(c\mu - m_0)^2 + u$ from its hyperprior |
+| locations $b_i \sim \mathcal{N}(\mu, \Sigma_b)$ correlated across nodes, covariance not moved | $-\tfrac12 \sum_i \delta_i^\top\Lambda_{KK}\delta_i - \sum_i \delta_i^\top\Lambda_{K,-K}(b_{i,-K} - \mu_{-K}) + I\lvert K\rvert u$ with $\delta_i = c\,b_{iK} - \mu_K$, or $c\,(b_{iK} - \mu_K)$ where $\mu$ moves |
+| the same, standard deviations moved, correlations kept | the same sums with $\delta_i / c$ for $\delta_i$, and no term in $u$ |
+| slopes correlated across nodes, $\Lambda = \Sigma_a^{-1}$ | $-\tfrac12 \sum_i \delta_i^\top\Lambda_{KK}\delta_i - \sum_i \delta_i^\top\Lambda_{K,-K}(a_{i,-K} - m_{-K}) - I\lvert K\rvert u$ with $\delta_i = a_{iK}/c - m_K$ |
 | $n$ slopes, (truncated) Normal$(m, v)$ | $-\tfrac{1}{2v}\sum(a/c - m)^2 - nu$, with $u$ limited so that no slope leaves its bounds |
 | $n$ slopes, LogNormal$(m, v)$ | $-\tfrac{1}{2v}\sum(\log a - u - m)^2$ |
 
-$S$ is the set of moved dimensions whose variance stays, $\Lambda = \Sigma^{-1}$, and a common slope counts once. So $f$ is a combination of $u, u^2, e^{\pm u}, e^{\pm 2u}$ whose six coefficients are computed once per iteration, and evaluating it costs nothing next to a likelihood. $u$ is drawn by one slice-sampling update from $u = 0$ (Neal, 2003) with a constant initial width, which leaves $f$ invariant and treats every point of the orbit alike, as the move requires.
+$S$ is the set of moved dimensions whose variance stays, $\Lambda = \Sigma^{-1}$, a common slope counts once, and $K$ is the set of groups of a correlation group that stand on the moved dimensions ($-K$ those that stay). The truncation constant of correlated slopes does not involve $a$. So $f$ is a combination of $u, u^2, e^{\pm u}, e^{\pm 2u}$ whose six coefficients are computed once per iteration, and evaluating it costs nothing next to a likelihood. $u$ is drawn by one slice-sampling update from $u = 0$ (Neal, 2003) with a constant initial width, which leaves $f$ invariant and treats every point of the orbit alike, as the move requires.
 
-**Where it applies.** To every dimension, probit or logit, whose nodes all have slopes. Dimensions linked by a shared slope, location or coefficient move together with one $c$. A set is skipped when one of its nodes has no slope (Rasch, PCM, the GRM without discriminations), is a `CustomNode`, or has slopes or locations in a correlation group across nodes. Implemented in `run_chain` after the location move, with `_ScaleTerms`, `_slice_from_zero()` and `_scale_move_sets()`.
+**Where it applies.** To every dimension, probit or logit, whose nodes all have slopes. Dimensions linked by a shared slope, location or coefficient move together with one $c$. A set is skipped when one of its nodes has no slope (Rasch, PCM, the GRM without discriminations) or is a `CustomNode`, and when some of its correlated locations have an estimated variance and others a fixed one. Slopes or locations correlated across nodes do not link dimensions: each dimension moves given the values at the nodes of the others. Implemented in `run_chain` after the location move, with `_ScaleTerms`, `_slice_from_zero()` and `_scale_move_sets()`.
 
 ## 6. Summary table
 

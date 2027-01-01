@@ -17,7 +17,9 @@ from irtree.node_models import CustomNode
 from irtree.priors import (
     FixedCorrelation,
     HalfNormalPrior,
+    InverseWishartPrior,
     InvGammaPrior,
+    LKJPrior,
     LogNormalPrior,
     NormalPrior,
     TruncNormalPrior,
@@ -82,6 +84,43 @@ def test_density_of_correlated_traits():
         th * np.array([math.exp(u), math.exp(u), 1.0]), np.zeros(3), S).sum() + 14 * u)
 
 
+@pytest.mark.parametrize("own", [[0, 2], [0, 1, 2]], ids=["one group stays", "all move"])
+@pytest.mark.parametrize("free", [[True, True, True], [False, False, False], [True, False, False]])
+@pytest.mark.parametrize("var_moves", [False, True])
+def test_density_of_correlated_locations(own, free, var_moves):
+    rng = np.random.default_rng(2)
+    S = np.array([[1.0, 0.5, -0.3], [0.5, 2.0, 0.4], [-0.3, 0.4, 1.5]])
+    mean, x = np.array([0.4, -0.7, 1.1]), rng.normal(size=(6, 3))
+    free = [free[k] for k in own]
+    terms = ms._ScaleTerms()
+    terms.correlated(x, mean, S, own, free, var_moves)
+
+    def log_density(u):
+        c = np.ones(3)
+        c[own] = math.exp(u)
+        m = mean.copy()
+        for k, moves in zip(own, free, strict=True):
+            m[k] *= c[k] if moves else 1.0
+        cov = S * np.outer(c, c) if var_moves else S
+        return stats.multivariate_normal.logpdf(x * c, m, cov).sum() + 6 * len(own) * u
+    _agrees(terms, log_density)
+
+
+@pytest.mark.parametrize("own", [[1], [0, 2], [0, 1, 2]])
+def test_density_of_correlated_slopes(own):
+    rng = np.random.default_rng(2)
+    S = np.array([[0.5, 0.2, 0.1], [0.2, 0.4, -0.1], [0.1, -0.1, 0.3]])
+    mean, a = np.array([1.0, 1.2, 0.9]), rng.uniform(0.5, 1.8, size=(6, 3))
+    terms = ms._ScaleTerms()
+    terms.correlated_slopes(a, mean, S, own)
+
+    def log_density(u):
+        c = np.ones(3)
+        c[own] = math.exp(-u)
+        return stats.multivariate_normal.logpdf(a * c, mean, S).sum() - 6 * len(own) * u
+    _agrees(terms, log_density)
+
+
 @pytest.mark.parametrize("prior, logpdf", [
     (TruncNormalPrior(1.0, 0.5, lower=0.0), lambda a: stats.norm.logpdf(a, 1.0, np.sqrt(0.5))),
     (LogNormalPrior(0.2, 0.3), lambda a: stats.norm.logpdf(np.log(a), 0.2, np.sqrt(0.3)) - np.log(a)),
@@ -140,13 +179,12 @@ def test_sets_of_dimensions_that_can_move():
         has_discrimination = True
 
     each = [[0], [1], [2]]
-    assert sets([two, logit, two], each, [], set()) == [[0], [1], [2]]
-    assert sets([two, rasch, grm], each, [], set()) == [[0]]                 # no slope to absorb it
-    assert sets([two, Mine(), two], each, [], set()) == [[0], [2]]
-    assert sets([two, two, two], each, [[0, 2]], set()) == [[0, 2], [1]]     # shared: move together
-    assert sets([two, rasch, two], each, [[0, 1]], set()) == [[2]]
-    assert sets([two, two, two], each, [], {0, 1}) == [[2]]                  # correlated across nodes
-    assert sets([two, rasch, two], [[0, 1], [2]], [], set()) == [[1]]        # a Rasch node on trait 1
+    assert sets([two, logit, two], each, []) == [[0], [1], [2]]
+    assert sets([two, rasch, grm], each, []) == [[0]]                 # no slope to absorb it
+    assert sets([two, Mine(), two], each, []) == [[0], [2]]
+    assert sets([two, two, two], each, [[0, 2]]) == [[0, 2], [1]]     # shared: move together
+    assert sets([two, rasch, two], each, [[0, 1]]) == [[2]]
+    assert sets([two, rasch, two], [[0, 1], [2]], []) == [[1]]        # a Rasch node on trait 1
 
 
 def _run(spec, nodes, *sets, Y=None, con=None, n_iter=30, n_warmup=10, seed=6, **data):
@@ -386,7 +424,112 @@ def test_shared_slopes_of_two_traits_move_together():
         _run(TWO, nodes)
         assert len(seen) == 60
         seen.clear()
+        # correlated locations do not tie the traits together
         _run(TWO, nodes, con=Constraints(b_corr=[[1, 2]]))
+        assert len(seen) == 60
+        seen.clear()
+        # one estimated and one fixed variance: both move, or the trait stays
+        half = ("b", NormalPrior(NormalPrior(0.0, 5.0), 1.0), {"node": 2})
+        _run(TWO, nodes, half, con=Constraints(b_corr=[[1, 2]]))
+        assert len(seen) == 60
+        seen.clear()
+        same_trait = irtree.IRTreeSpec(mapping=TWO.mapping, node_to_latent=(1, 1))
+        _run(same_trait, nodes, half, con=Constraints(b_corr=[[1, 2]]))
         assert seen == []
     finally:
         ms._slice_from_zero = real
+
+
+# ---------------------------------------------------------------------------
+# Slopes and locations correlated across nodes
+# ---------------------------------------------------------------------------
+
+THREE = irtree.IRTreeSpec(mapping=np.array([[0, NAN, NAN], [1, 0, NAN], [1, 1, 0], [1, 1, 1.0]]),
+                          node_to_latent=(1, 2, 2))
+CORRELATIONS = {"lkj": LKJPrior(2.0), "inverse Wishart": InverseWishartPrior()}
+
+
+@pytest.mark.parametrize("slopes", list(CORRELATIONS))
+@pytest.mark.parametrize("places", list(CORRELATIONS))
+def test_sampler_uses_the_joint_prior_of_correlated_items(monkeypatch, slopes, places):
+    """All three nodes are correlated and trait 2 drives two of them: each
+    trait moves given the values that stay at the nodes of the other."""
+    seen = []
+    real = ms._slice_from_zero
+
+    def spy(terms, width, rng):
+        if not isinstance(terms, ms._ScaleTerms):
+            return real(terms, width, rng)
+        live = inspect.currentframe().f_back.f_locals["params"]
+        seen.append((terms, copy.deepcopy(live), live))
+        return 0.3
+
+    monkeypatch.setattr(ms, "_slice_from_zero", spy)
+    nodes = [irtree.make_node("2pl") for _ in range(3)]
+    _run(THREE, nodes, ("a.correlation", CORRELATIONS[slopes], {}), ("b.correlation", CORRELATIONS[places], {}),
+         ("theta.correlation", FixedCorrelation(0.4), {}),
+         ("b", NormalPrior(NormalPrior(0.5, 0.6), InvGammaPrior(6.0, 4.0)), {}),
+         con=Constraints(a_corr=[[1, 2, 3]], b_corr=[[1, 2, 3]]), n_iter=4, n_warmup=1)
+    assert len(seen) == 8
+
+    def moved(q, d, u):
+        q, c, own = copy.deepcopy(q), math.exp(u), [[0], [1, 2]][d]
+        q["theta"][d] = q["theta"][d] * c
+        for g in own:
+            q["a"][g], q["b"][g] = q["a"][g] / c, q["b"][g] * c
+            q["b.mean"][g]["b"] *= c
+            if places == "lkj":
+                q["b.variance"][g]["b"] *= c * c
+        return q, u * (40 + len(own) * (-5 + 5 + 1 + 2 * (places == "lkj")))
+
+    def log_prior(q):
+        mvn = stats.multivariate_normal.logpdf
+        out = mvn(np.column_stack(q["theta"]), np.zeros(2), [[1, 0.4], [0.4, 1]]).sum()
+        S = q["a.corr_matrix"][0]
+        if slopes == "lkj":
+            S = S * np.sqrt(np.outer(q["a.variance"], q["a.variance"]))
+        out += mvn(np.column_stack(q["a"]), np.ones(3), S).sum()
+        S, v = q["b.corr_matrix"][0], np.array([w["b"] for w in q["b.variance"]])
+        m = np.array([w["b"] for w in q["b.mean"]])
+        if places == "lkj":
+            S = S * np.sqrt(np.outer(v, v))
+            out += stats.invgamma.logpdf(v, 6.0, scale=4.0).sum()
+        return out + mvn(np.column_stack(q["b"]), m, S).sum() + stats.norm.logpdf(m, 0.5, np.sqrt(0.6)).sum()
+
+    for k, (terms, before, _live) in enumerate(seen):
+        base = log_prior(before)
+
+        def log_density(u, before=before, d=k % 2, base=base):
+            q, log_jacobian = moved(before, d, u)
+            return log_prior(q) - base + log_jacobian
+        _agrees(terms, log_density)
+        if k % 2 == 0:
+            want, got = moved(before, 0, 0.3)[0], seen[k + 1][1]
+            for key in ("theta", "a", "b"):
+                np.testing.assert_allclose(got[key], want[key], err_msg=key)
+            for key in ("b.mean", "b.variance"):
+                assert got[key][0]["b"] == pytest.approx(want[key][0]["b"])
+
+
+@pytest.mark.slow
+def test_correlated_items_return_to_their_prior_without_data():
+    """No responses, item covariates at every node: the scale move, the item
+    coefficient step and the other draws together must leave the prior."""
+    nodes = [irtree.make_node("2pl", item_covariates=True) for _ in range(3)]
+    Q = np.array([2.0, 3.0, 1.0, 4.0, 2.5])[:, None]
+    _d, res = _run(THREE, nodes, ("kappa", NormalPrior(0.4, 0.3), {}), ("b.correlation", FixedCorrelation(0.6), {}),
+                   ("a.correlation", FixedCorrelation(0.5), {}), ("a", TruncNormalPrior(1.0, 0.1, lower=0.0), {}),
+                   ("b", NormalPrior(NormalPrior(0.5, 0.6), InvGammaPrior(6.0, 4.0)), {}),
+                   Y=np.full((6, 5), NAN), Q=Q, con=Constraints(a_corr=[[1, 2, 3]], b_corr=[[1, 2, 3]]),
+                   n_iter=20000, n_warmup=1000)
+    checks = {}
+    for r in (1, 2, 3):
+        checks |= {f"kappa_{r}_1": stats.norm(0.4, np.sqrt(0.3)), f"b.mean_{r}": stats.norm(0.5, np.sqrt(0.6)),
+                   f"b.variance_{r}": stats.invgamma(6.0, scale=4.0)}
+    checks["theta_1_1"] = checks["theta_2&3_1"] = stats.norm(0, 1)
+    for name, prior in checks.items():
+        u = prior.cdf(res.chain[:, res.param_names.index(name)].astype(float))
+        for v, mean, var in ((u, 0.5, 1 / 12), ((u - 0.5) ** 2, 1 / 12, 1 / 180)):
+            n = ess(v)[0]
+            assert n > 300, name
+            assert abs(v.mean() - mean) < 4.5 * np.sqrt(var / n), name
