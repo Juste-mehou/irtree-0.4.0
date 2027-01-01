@@ -10,7 +10,13 @@ import irtree.mcmc_sampler as ms
 from irtree.constraints import Constraints
 from irtree.data_prep import expand_data
 from irtree.diagnostics import ess
-from irtree.priors import NormalPrior, TruncNormalPrior
+from irtree.priors import (
+    FixedCorrelation,
+    InverseWishartPrior,
+    LKJPrior,
+    NormalPrior,
+    TruncNormalPrior,
+)
 
 THREE = irtree.IRTreeSpec(mapping=np.array([[0.0], [1.0], [2.0]]))
 NINE = irtree.IRTreeSpec(mapping=np.array([[k // 3, k % 3] for k in range(9)], float))
@@ -135,3 +141,48 @@ def test_latent_responses_follow_the_moved_thresholds(monkeypatch):
     assert len(before) == 30
     for rest, (design, resid, kappa) in zip(before, after, strict=True):
         np.testing.assert_allclose(resid - (design * kappa)[None, :], rest, atol=1e-9)
+
+
+# ---------------------------------------------------------------------------
+# Locations correlated across nodes
+# ---------------------------------------------------------------------------
+
+FOUR = irtree.IRTreeSpec(mapping=np.array([[k // 2, k % 2] for k in range(4)], float))
+
+
+@pytest.mark.parametrize("prior", [LKJPrior(1.0), InverseWishartPrior()], ids=["lkj", "inverse Wishart"])
+@pytest.mark.parametrize("kind", ["rasch", "logit-rasch"])
+def test_item_coefficient_mixes_when_locations_are_correlated(kind, prior):
+    """Without the step, a few effective draws in any chain of usual length."""
+    rng = np.random.default_rng(7)
+    q = rng.normal(3, 1, 12)
+    z = rng.multivariate_normal([0, 0], [[0.5, 0.3], [0.3, 0.5]], 12)
+    first, second = (rng.normal(size=(300, 1)) - z[:, r] + (q - 3) + rng.normal(size=(300, 12)) > 0
+                     for r in (0, 1))
+    _res, draws = _run(2.0 * first + second, q[:, None], [irtree.node(kind, item_cov=True) for _ in range(2)],
+                       [("b.correlation", prior)], spec=FOUR, con=Constraints(b_corr=[[1, 2]]))
+    for r in (1, 2):
+        assert ess(draws(f"kappa_{r}_1"))[0] > 100
+
+
+@pytest.mark.parametrize("free", [True, False], ids=["mean estimated", "mean fixed"])
+def test_correlated_locations_without_data_return_the_priors(free):
+    q = np.array([2.0, 3.0, 1.0, 4.0, 2.5])
+    nodes = [irtree.node("rasch", item_cov=True) for _ in range(2)]
+    mean = NormalPrior(-0.5, 0.8) if free else -0.5
+    _res, draws = _run(np.full((3, 5), np.nan), q[:, None], nodes,
+                       [("kappa", NormalPrior(0.4, 0.3)), ("b", NormalPrior(mean, 0.6)),
+                        ("b.correlation", FixedCorrelation(0.7))],
+                       spec=FOUR, con=Constraints(b_corr=[[1, 2]]), n_iter=6000)
+    total = 0.6 + (0.8 if free else 0.0)
+    checks = [(draws(f"kappa_{r}_1"), 0.4, 0.3) for r in (1, 2)] + [(draws(f"b_{r}_2"), -0.5, total) for r in (1, 2)]
+    # the sum and the difference of an item's two locations carry their correlation
+    b1, b2 = draws("b_1_3"), draws("b_2_3")
+    checks += [(b1 + b2, -1.0, 2 * 0.6 * 1.7 + (1.6 if free else 0.0)),
+               (b1 - b2, 0.0, 2 * 0.6 * 0.3 + (1.6 if free else 0.0))]
+    for x, m, var in checks:
+        n = ess(x)[0]
+        assert n > 500
+        assert abs(x.mean() - m) < 4.5 * np.sqrt(var / n)
+        n2 = ess((x - m) ** 2)[0]
+        assert abs(((x - m) ** 2).mean() / var - 1) < 4.5 * np.sqrt(2 / n2)

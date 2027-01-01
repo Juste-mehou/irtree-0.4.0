@@ -2108,6 +2108,34 @@ class _ScaleTerms:
         else:
             self.gaussian(np.sum(x * x) / var, mean * np.sum(x) / var, x.size)
 
+    def correlated(self, x, mean, cov, own, mean_moves, var_moves):
+        """Locations x [I, G] of a correlation group, x_i ~ N(mean, cov), of
+        which the columns ``own`` are multiplied by c.  The estimated means
+        among them (``mean_moves``, one flag per column of ``own``) move by c;
+        with ``var_moves`` so do their standard deviations, while the
+        correlations stay."""
+        P, rest = np.linalg.inv(cov), [k for k in range(len(mean)) if k not in own]
+        free = np.asarray(mean_moves, dtype=bool)
+        held = np.where(free, 0.0, mean[own])              # deviations c v - held
+        v = x[:, own] - np.where(free, mean[own], 0.0)
+        cross = (x[:, rest] - mean[rest]) @ P[np.ix_(rest, own)]
+        P_own = P[np.ix_(own, own)]
+        if var_moves:                                      # (v - held / c) / sd
+            self.w1 += float(np.sum((v @ P_own + cross) @ held))
+            self.w2 -= 0.5 * len(x) * float(held @ P_own @ held)
+        else:
+            self.gaussian(np.sum((v @ P_own) * v), np.sum(v * (held @ P_own - cross)), v.size)
+
+    def correlated_slopes(self, a, mean, cov, own):
+        """Slopes a [I, G] of a correlation group, Normal(mean, cov) above 0, of
+        which the columns ``own`` are divided by c."""
+        P, rest = np.linalg.inv(cov), [k for k in range(len(mean)) if k not in own]
+        x, P_own = a[:, own], P[np.ix_(own, own)]
+        cross = (a[:, rest] - mean[rest]) @ P[np.ix_(rest, own)]
+        self.w2 -= 0.5 * float(np.sum((x @ P_own) * x))
+        self.w1 += float(np.sum(x * (P_own @ mean[own] - cross)))
+        self.lin -= x.size
+
     def inverse_gamma(self, var, alpha, beta):
         """A variance with an inverse-gamma prior, times c^2."""
         self.lin -= 2.0 * alpha
@@ -2159,22 +2187,22 @@ def _slice_from_zero(f, width, rng):
             right = u
 
 
-def _scale_move_sets(node_models, dim_to_nodes, shared_groups, correlated_nodes):
+def _scale_move_sets(node_models, dim_to_nodes, shared_groups):
     """Sets of dimensions whose scale the scale move can change.
 
     Dimensions linked by a shared parameter (``shared_groups``: the node groups
     of slopes, locations and coefficients) can only move together.  A set
-    qualifies when every node on it has slopes to absorb the change, no slope
-    or location of it is correlated with another node's
-    (``correlated_nodes``), and no node is a CustomNode, whose likelihood may
-    depend on its parameters in another way.
+    qualifies when every node on it has slopes to absorb the change and no node
+    is a CustomNode, whose likelihood may depend on its parameters in another
+    way.  Correlated slopes or locations do not link dimensions: the values that
+    stay enter the density of the move (_ScaleTerms.correlated).
     """
     node_dim = {r: d for d, nodes in enumerate(dim_to_nodes) for r in nodes}
     sets = []
     for dims in _linked_sets(len(dim_to_nodes), [[node_dim[r] for r in group] for group in shared_groups]):
         nodes = [r for d in dims for r in dim_to_nodes[d]]
         if all(node_models[r].has_discrimination and not isinstance(node_models[r], CustomNode)
-               and r not in correlated_nodes for r in nodes):
+               for r in nodes):
             sets.append(dims)
     return sets
 
@@ -3605,13 +3633,25 @@ def run_chain(
     _scale_sets = []
     for dims_ in _scale_move_sets(
             node_models, dim_to_nodes,
-            [*a_groups, *b_groups, *(grp for grps in _coef_groups.values() for grp in grps)],
-            {r for r in range(R) if a_node_in_a_corr[r] or b_node_in_b_corr[r]}):
+            [*a_groups, *b_groups, *(grp for grps in _coef_groups.values() for grp in grps)]):
         nodes_ = {r for d_ in dims_ for r in dim_to_nodes[d_]}
+        # The density of the move has no simple form when some of the correlated
+        # locations that move have an estimated variance and others a fixed one.
+        if not b_corr_is_iw and any(
+                len({_b_vhyper[g]["b"] is None for g in cg if _b_groups_all[g][0] in nodes_}) > 1
+                for cg in b_corr_groups):
+            continue
         _scale_sets.append((
             dims_, sorted({a_node_to_g[r] for r in nodes_}), sorted({b_node_to_g[r] for r in nodes_}),
             {kind: [g for g, grp in enumerate(grps) if grp and grp[0] in nodes_]
              for kind, grps in _coef_groups.items()}))
+
+    def _b_var_moves(g, which):
+        """Whether the scale move carries this location variance along: it is
+        estimated, and not part of an inverse-Wishart covariance matrix."""
+        return (_b_vhyper[g][which] is not None
+                and not (b_corr_is_iw and b_node_in_b_corr[_b_groups_all[g][0]]))
+
     # Dimensions whose variance is a parameter of its own: it moves along.
     _sd_moves = {d_ for d_ in range(D) if sigma2_prior_type[d_] in ("invgamma", "halfnormal")
                  and (not using_invwishart_theta or d_ in _th_free_dims)}
@@ -4840,12 +4880,21 @@ def run_chain(
                     terms.inverse_gamma(params["sigma2"][d_], sigma2_alpha[d_], sigma2_beta_prior[d_])
                 elif d_ in _sd_moves:
                     terms.half_normal_sd(params["sigma2"][d_], halfnormal_scale[d_])
+            for cg_idx, cg in enumerate(b_corr_groups):
+                own = [k for k, g in enumerate(cg) if g in b_gs]
+                if own:
+                    terms.correlated(
+                        np.column_stack([params["b"][g] for g in cg]),
+                        np.array([params["b.mean"][g]["b"] for g in cg]), _Sigma_b(cg_idx), own,
+                        mean_moves=[_b_hyper[cg[k]]["b"] is not None for k in own],
+                        var_moves=_b_var_moves(cg[own[0]], "b"))
             for g in b_gs:
                 for which, hp in _b_hyper[g].items():
                     mu_, v_ = _b_prior(g, which)
-                    vhp = _b_vhyper[g][which]
-                    terms.normal(_b_slot(params["b"][g], which), mu_, v_,
-                                 mean_moves=hp is not None, var_moves=vhp is not None)
+                    vhp = _b_vhyper[g][which] if _b_var_moves(g, which) else None
+                    if not b_node_in_b_corr[_b_groups_all[g][0]]:
+                        terms.normal(_b_slot(params["b"][g], which), mu_, v_,
+                                     mean_moves=hp is not None, var_moves=vhp is not None)
                     if hp is not None:
                         terms.normal(mu_, hp[0], hp[1], mean_moves=False, var_moves=False)
                     if vhp is not None:
@@ -4857,7 +4906,14 @@ def run_chain(
                                  var_moves=vhp is not None)
                     if vhp is not None:
                         terms.inverse_gamma(v_, vhp.alpha, vhp.beta)
+            for cg_idx, cg in enumerate(a_corr_groups):
+                own = [k for k, g in enumerate(cg) if g in a_gs]
+                if own:
+                    terms.correlated_slopes(np.column_stack([params["a"][g] for g in cg]),
+                                            np.array([_a_prior_mean(g) for g in cg]), _Sigma_a(cg_idx), own)
             for g in a_gs:
+                if a_node_in_a_corr[a_reps[g]]:
+                    continue
                 a_g = np.asarray(params["a"][g], dtype=np.float64)
                 terms.slopes(a_g[:1] if _common_a[a_reps[g]] else a_g, _a_prior_now(a_reps[g]))
             # The width only affects the number of evaluations.  Held traits
@@ -4880,7 +4936,7 @@ def run_chain(
                 for which in _b_hyper[g]:
                     if _b_hyper[g][which] is not None:
                         params["b.mean"][g][which] *= c_
-                    if _b_vhyper[g][which] is not None:
+                    if _b_var_moves(g, which):
                         params["b.variance"][g][which] *= c_ * c_
             for kind, gs in coef_gs.items():
                 for g in gs:
@@ -5525,7 +5581,7 @@ def run_chain(
                         cov_index.q_node_to_group[r] != g for r in members):
                     continue            # some node sharing b does not use kappa
                 if b_node_in_b_corr[grp[0]]:
-                    continue
+                    continue            # drawn with the rest of its group below
                 b_cur = params["b"][gb]
                 Qd = _cov_matrices(params, data)[1][:, cov_index.q_idx[g]]
                 kap = np.asarray(params["kappa"][g], dtype=np.float64)
@@ -5594,6 +5650,54 @@ def run_chain(
                         elif dispatch[r_m].is_polytomous:
                             a_m = _a_cur(r_m) if dispatch[r_m].has_discrimination else None
                             Z[r_m] += (delta if a_m is None else np.asarray(a_m) * delta)[None, :]
+
+            # Correlated locations: eta_ik = b_ik - q_i'kappa_g(k) has the prior
+            # N(mu_k - q_i'kappa_g(k), Sigma_b) across the groups k, one
+            # regression with correlated errors.  All its coefficients are drawn
+            # together with the estimated means: one at a time, each would be
+            # held in place by the locations at the other nodes.
+            for cg_idx, cg in enumerate(b_corr_groups):
+                kappa_of = [cov_index.q_node_to_group[_b_groups_all[g_][0]] for g_ in cg]
+                gs = [g for g, grp in enumerate(cov_index.q_groups)
+                      if grp and set(grp) == {r for g_, k_g in zip(cg, kappa_of, strict=True) if k_g == g
+                                      for r in _b_groups_all[g_]}]
+                own = [k for k, k_g in enumerate(kappa_of) if k_g in gs]
+                if not own:
+                    continue
+                Q_now = _cov_matrices(params, data)[1]
+                Qs = {g: Q_now[:, cov_index.q_idx[g]] for g in gs}
+                free = [k for k in own if _b_hyper[cg[k]]["b"] is not None]
+                at, n_x = {}, len(free)                       # columns of each kappa
+                for g in gs:
+                    at[g] = slice(n_x, n_x + Qs[g].shape[1])
+                    n_x = at[g].stop
+                mean0, var0 = np.empty(n_x), np.empty(n_x)
+                for j, k in enumerate(free):
+                    mean0[j], var0[j] = _b_hyper[cg[k]]["b"]
+                for g in gs:
+                    var0[at[g]], _, mean0[at[g]] = _coef_prior("kappa", g, cov_index.q_groups[g][0])
+                design, y = np.zeros((len(cg), I, n_x)), np.empty((len(cg), I))
+                for k, g_ in enumerate(cg):
+                    y[k] = params["b"][g_]
+                    if k in own:
+                        y[k] -= Qs[kappa_of[k]] @ params["kappa"][kappa_of[k]]
+                        design[k][:, at[kappa_of[k]]] = -Qs[kappa_of[k]]
+                eta = y.copy()
+                for k, g_ in enumerate(cg):
+                    if k in free:
+                        design[k][:, free.index(k)] = 1.0
+                    else:
+                        y[k] -= params["b.mean"][g_]["b"]
+                weighted = np.einsum("kl,lij->kij", np.linalg.inv(_Sigma_b(cg_idx)), design)
+                drawn = _gibbs._mvn_from_precision(
+                    np.diag(1.0 / var0) + np.einsum("kih,kij->hj", design, weighted),
+                    mean0 / var0 + np.einsum("kih,ki->h", weighted, y), rng)
+                for j, k in enumerate(free):
+                    params["b.mean"][cg[k]]["b"] = float(drawn[j])
+                for g in gs:
+                    params["kappa"][g] = drawn[at[g]]
+                for k in own:
+                    params["b"][cg[k]] = eta[k] + Qs[kappa_of[k]] @ params["kappa"][kappa_of[k]]
 
             if cov_index.x_groups:
                 _Sig = _theta_Sigma()

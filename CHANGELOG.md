@@ -6,6 +6,18 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (item coefficients when locations are correlated across nodes)
+- With item covariates and locations correlated across nodes, the item coefficients
+  barely moved, at probit and logit nodes: the step that moves a coefficient together
+  with the locations skipped these models. In a 2PL fit with 1,000 persons, 20 items
+  and three nodes, the coefficients went from 4 to 3,735 effective draws out of 4,000,
+  in the same time. All the coefficients of a correlation group are now drawn together
+  (full conditionals §5.3). Rerun such fits: their estimates and intervals could be off.
+- The common scale of traits and slopes (§5.6) now also moves when slopes or locations
+  are correlated across nodes. The gain is small under the default priors.
+- The same seed gives different draws for these models. All others give the same draws
+  as before.
+
 ### Changed (matplotlib)
 - The plots need matplotlib 3.7 or later (was 3.6). On 3.6 the category count plot of
   `fit.ppmc()` stopped with an `IndexError`.
