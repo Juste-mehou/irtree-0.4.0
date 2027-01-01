@@ -40,15 +40,15 @@ dependencies = [
 # ingestion of data frames). Imported lazily / only by those entry points.
 tables = ["pandas>=1.5"]
 # Trace / posterior / ACF plots. Imported lazily inside plot_* methods.
-plots = ["matplotlib>=3.6"]
+plots = ["matplotlib>=3.7"]
 # Formula expansion of covariates in load_data(formulas=...).
 formula = ["pandas>=1.5", "patsy>=0.5.3"]
 # Everything a user might want at the console.
-full = ["pandas>=1.5", "matplotlib>=3.6", "patsy>=0.5.3"]
+full = ["pandas>=1.5", "matplotlib>=3.7", "patsy>=0.5.3"]
 # Development: tests, notebooks, linting.
 dev = [
     "pandas>=1.5",
-    "matplotlib>=3.6",
+    "matplotlib>=3.7",
     "patsy>=0.5.3",
     "pytest>=7.0",
     "pytest-cov>=4.0",

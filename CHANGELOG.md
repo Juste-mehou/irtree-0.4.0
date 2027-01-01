@@ -6,6 +6,23 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed (matplotlib)
+- The plots need matplotlib 3.7 or later (was 3.6). On 3.6 the category count plot of
+  `fit.ppmc()` stopped with an `IndexError`.
+
+### Tests
+- `test_unit_conditionals.py` compares every Gibbs draw with its full conditional, derived
+  from the model. The 3PL guessing indicators and lower asymptotes, the variances, the
+  bounded locations, the draws of missing covariate values and the inverse-Wishart draw
+  had no direct test. `test_invariants.py` and `test_identifiability.py` are the
+  pytest forms of notebooks 20 and 30. `docs/TESTING.md` listed all three as done, but
+  they were not in the repository.
+
+### Fixed (bounded draws in `gibbs_samplers`)
+- `gibbs_b` and `gibbs_theta_correlated` called directly with `prior_lower` or
+  `prior_upper` could return values outside the bounds when the posterior lay far from
+  them. Fits are not affected: the package refuses bounds on these priors.
+
 ### Fixed (posterior predictive checks: item pairs left out, simulations of another fit)
 - Two items that always agree have an infinite Mantel-Haenszel ratio. `fit.ppmc()`
   treated it as missing and left the pair out without a word, so the strongest

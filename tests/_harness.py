@@ -229,6 +229,33 @@ def assert_mean(draws, target_mean, n_se=4.0, label=""):
     return zmax
 
 
+def assert_moments(draws, target_mean, target_var, n_se=4.5, label=""):
+    """Assert mean AND variance of independent draws within n_se standard errors.
+
+    The standard error of the sample variance uses the sample's own fourth
+    central moment, sqrt((m4 - var^2) / n), so no tolerance is hand-tuned.
+    ``draws`` is [n, ...]; the targets broadcast to one draw.  Returns the
+    largest |z| over all components and both moments.
+    """
+    draws = np.asarray(draws, float)
+    n = draws.shape[0]
+    d = draws - draws.mean(axis=0)
+    var = (d ** 2).sum(axis=0) / (n - 1)
+    se_mean = np.sqrt(var / n)
+    se_var = np.sqrt(np.maximum((d ** 4).mean(axis=0) - var ** 2, 0.0) / n)
+    worst = 0.0
+    for what, emp, target, se in (("mean", draws.mean(axis=0), target_mean, se_mean),
+                                  ("variance", var, target_var, se_var)):
+        z = np.abs(emp - np.asarray(target, float)) / np.where(se == 0, 1e-12, se)
+        assert np.all(np.isfinite(z)), f"{label}: non-finite {what}"
+        zmax = float(np.max(z))
+        assert zmax < n_se, (
+            f"{label}: {what} off by {zmax:.2f} SE (>{n_se}). "
+            f"emp={np.round(emp, 4)}, target={np.round(np.asarray(target), 4)}")
+        worst = max(worst, zmax)
+    return worst
+
+
 def assert_var(draws, target_var, rtol=0.10, label=""):
     """Assert empirical variance matches target within a relative tolerance.
 
