@@ -90,8 +90,8 @@ def node(kind: str, *, person_cov=None, item_cov=None, pi_cov=None, **kwargs) ->
 
     Covariates are referenced **by name** here; the names must exist in the
     data attached with :meth:`IRTree.data` (column names of the covariate
-    tables).  Bare integer indices are also accepted (and range-checked when
-    the data arrive).
+    tables).  Integer indices are also accepted (and range-checked when the
+    data arrive), and ``True`` takes every covariate of that kind.
     """
     if kind not in NODE_TYPES:
         raise ValueError(
@@ -109,16 +109,11 @@ def node(kind: str, *, person_cov=None, item_cov=None, pi_cov=None, **kwargs) ->
 # ---------------------------------------------------------------------------
 # helpers
 # ---------------------------------------------------------------------------
-def _cov_refs(n: NodeModel, attr: str):
-    """String covariate names referenced on a node for one role, or []."""
-    refs = getattr(n, attr, None) or []
-    return [r for r in refs if isinstance(r, str)]
-
-
-def _cov_int_refs(n: NodeModel, attr: str):
-    """Integer covariate indices referenced on a node for one role, or []."""
-    refs = getattr(n, attr, None) or []
-    return [int(r) for r in refs if not isinstance(r, str)]
+def _cov_refs(n: NodeModel, attr: str) -> list:
+    """Covariate names and indices a node lists for one role; [] when it uses
+    none (None or False) or all of them (True)."""
+    refs = getattr(n, attr, None)
+    return [] if refs is None or isinstance(refs, bool) else list(refs)
 
 
 # ---------------------------------------------------------------------------
@@ -441,28 +436,34 @@ class IRTree:
         have_data = self._data is not None
         if not have_data and not strict:
             return  # names can only be checked once the data arrive
-        roles = [("person_covariates", "person", "person_covariates"),
-                 ("item_covariates", "item", "item_covariates"),
-                 ("pi_covariates", "pi", "cell_covariates")]
+        roles = [("person_covariates", "person", "person_covariates", "X"),
+                 ("item_covariates", "item", "item_covariates", "Q"),
+                 ("pi_covariates", "pi", "cell_covariates", "W")]
         for r, nd in enumerate(self.node_models, start=1):
-            for attr, role, data_arg in roles:
+            for attr, role, data_arg, matrix in roles:
                 declared = self._cov_names.get(role, [])
-                missing = [nm for nm in _cov_refs(nd, attr) if nm not in declared]
+                # Counted on the data: arrays given to expand_data may have no names.
+                values = getattr(self._data, matrix, None)
+                k = 0 if values is None else values.shape[-1]
+                if getattr(nd, attr, None) is True and k == 0:
+                    raise ValueError(
+                        f"node {r} uses every {role} covariate ({attr}=True), but the "
+                        f"data have none. Add them through .data({data_arg}=...)."
+                    )
+                refs = _cov_refs(nd, attr)
+                missing = [nm for nm in refs if isinstance(nm, str) and nm not in declared]
                 if missing:
                     raise ValueError(
                         f"node {r} references {role} covariate(s) {missing} not "
                         f"found in the data (available: {declared or 'none'}). "
                         f"Add them through .data({data_arg}=...) or fix the name."
                     )
-                idxs = _cov_int_refs(nd, attr)
-                if idxs:
-                    k = len(declared)
-                    bad = [i for i in idxs if not (0 <= i < k)]
-                    if bad:
-                        raise ValueError(
-                            f"node {r} references {role} covariate index(es) {bad} "
-                            f"but only {k} {role} covariate(s) are in the data."
-                        )
+                bad = [int(i) for i in refs if not isinstance(i, str) and not (0 <= int(i) < k)]
+                if bad:
+                    raise ValueError(
+                        f"node {r} references {role} covariate index(es) {bad} "
+                        f"but only {k} {role} covariate(s) are in the data."
+                    )
 
     def _add_constraint_groups(self, store, groups: dict, theta_ok: bool = False) -> None:
         for key, grp in groups.items():

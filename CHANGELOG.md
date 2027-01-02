@@ -6,6 +6,13 @@ All notable changes to `irtree` are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed (covariates in `IRTree`)
+- `IRTree` stopped with `TypeError: 'bool' object is not iterable` when a node took every
+  covariate of a kind (`person_cov=True`, `item_cov=True` or `pi_cov=True`), as the user
+  guide describes. It also refused valid column indices when the covariates came from
+  `expand_data` without names, and a selection given as a NumPy array. `irtree_fit` was
+  not affected.
+
 ### Fixed (item coefficients when locations are correlated across nodes)
 - With item covariates and locations correlated across nodes, the item coefficients
   barely moved, at probit and logit nodes: the step that moves a coefficient together

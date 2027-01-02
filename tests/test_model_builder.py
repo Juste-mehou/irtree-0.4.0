@@ -118,6 +118,39 @@ def test_unknown_covariate_name_raises_on_the_line_that_causes_it(tables):
         m.data(Y, categories_start=1, person_covariates=X, verbose=False)
 
 
+@pytest.mark.parametrize("matrix, attr, param", [("X", "person_covariates", "beta"),
+                                                 ("Q", "item_covariates", "kappa"),
+                                                 ("W", "pi_covariates", "gamma")])
+@pytest.mark.parametrize("named", [True, False], ids=["named", "no names"])
+def test_every_covariate_or_an_index_gives_the_functional_draws(matrix, attr, param, named):
+    """True (every column) and column indices, for lists and arrays, whichever
+    of data and nodes comes first; arrays given to expand_data need no names."""
+    rng = np.random.default_rng(1)
+    P, I, spec = 30, 5, irtree.disengagement_tree()
+    Y = rng.integers(1, 4, (P, I)).astype(float)
+    shape = {"X": (P, 2), "Q": (I, 2), "W": (P, I, 2)}[matrix]
+    cov = {matrix: rng.normal(size=shape), **({f"{matrix}_names": ["u", "v"]} if named else {})}
+    data = irtree.expand_data(Y, spec, categories_start=1, **cov)
+    for use, n_coef in ((True, 2), ([1], 1), (np.array([0, 1]), 2)):
+        nodes = [irtree.make_node("rasch", **{attr: use}), irtree.make_node("rasch")]
+        want, names = _draws(irtree.irtree_fit(data, spec, nodes, **FN_RUN))
+        assert sum(n.startswith(f"{param}_1_") for n in names) == n_coef
+        for m in (IRTree(spec, nodes).data(data), IRTree(spec).data(data).nodes(nodes)):
+            np.testing.assert_array_equal(_draws(m.fit(**RUN))[0], want)
+
+
+def test_covariates_the_data_do_not_have_are_refused(tables):
+    Y, X = tables
+    spec = irtree.disengagement_tree()
+    bare = IRTree(spec).data(Y, categories_start=1, verbose=False)
+    with pytest.raises(ValueError, match="uses every person covariate.*have none"):
+        bare.nodes([node("rasch", person_cov=True), node("rasch")])
+    m = IRTree(spec).data(Y, categories_start=1, person_covariates=X, verbose=False)
+    with pytest.raises(ValueError, match=r"index\(es\) \[2\] but only 2 person"):
+        m.nodes([node("rasch", person_cov=[0, 2]), node("rasch")])
+    m.nodes([node("rasch", person_cov=True), node("rasch", person_cov=False)]).validate()
+
+
 def test_structural_checks():
     spec = irtree.disengagement_tree()
     with pytest.raises(ValueError, match="2 node"):
